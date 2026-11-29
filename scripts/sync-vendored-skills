@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Compare, and on request copy, skills from this checkout into repositories that vendor them.
+
+Usage:
+  scripts/sync-vendored-skills SKILL [SKILL ...] [--repo PATH ...] [--diff] [--apply [--delete]]
+  scripts/sync-vendored-skills --all [--repo PATH ...]
+
+A repository vendors a skill when it has a real folder at .agents/skills/<skill> or .claude/skills/<skill>.
+A symlink there points at another copy and is skipped. Target repositories come from --repo, else from
+$DDSKILLS_VENDOR_REPOS (colon-separated), else from ~/.config/ddskills/vendored-repos (one path per line,
+# for comments). Keep that list outside this public repository.
+
+Dry run by default: prints, per copy, the files to add, change (with +/- line counts) and the extra files
+the copy has that this checkout does not. --diff also prints unified diffs. --apply copies added and changed
+files; --delete also removes the extra files. A copy with uncommitted changes is never written. Nothing is
+committed: review with `git -C <repo> diff` and commit there. Copies that are edited per repository on
+purpose (templates such as update-app-map) are not skills in skills/ and are not handled. Vendored copies
+often adapt SKILL.md or README.md to their repository: read --diff first, and use --include 'scripts/*' to
+sync only the helpers.
+"""
+
+from __future__ import annotations
+
+import argparse
+import difflib
+import filecmp
+import fnmatch
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Dict, List, Tuple
+
+CHECKOUT = Path(__file__).resolve().parent.parent
+SKILLS = CHECKOUT / "skills"
+CONFIG = Path.home() / ".config" / "ddskills" / "vendored-repos"
+IGNORED_DIRS = {"__pycache__", ".pytest_cache", ".ruff_cache", "node_modules"}
+IGNORED_FILES = {".DS_Store"}
+PLACES = (".agents/skills", ".claude/skills")
+
+
+def repos(given: List[str]) -> List[Path]:
+    if given:
+        names = given
+    elif os.environ.get("DDSKILLS_VENDOR_REPOS"):
+        names = [name for name in os.environ["DDSKILLS_VENDOR_REPOS"].split(":") if name]
+    elif CONFIG.exists():
+        names = [line.split("#", 1)[0].strip() for line in CONFIG.read_text(encoding="utf-8").splitlines()]
+        names = [name for name in names if name]
+    else:
+        names = []
+    return [Path(os.path.expanduser(name)) for name in names]
+
+
+def tree(root: Path) -> Dict[str, Path]:
+    files: Dict[str, Path] = {}
+    for directory, subdirs, names in os.walk(root):
+        subdirs[:] = sorted(d for d in subdirs if d not in IGNORED_DIRS)
+        for name in names:
+            if name in IGNORED_FILES or name.endswith((".pyc", ".pyo")):
+                continue
+            path = Path(directory) / name
+            files[str(path.relative_to(root))] = path
+    return files
+
+
+def line_counts(old: Path, new: Path) -> Tuple[int, int]:
+    try:
+        a = old.read_text(encoding="utf-8").splitlines()
+        b = new.read_text(encoding="utf-8").splitlines()
+    except UnicodeDecodeError:
+        return -1, -1
+    added = removed = 0
+    for line in difflib.unified_diff(a, b, lineterm="", n=0):
+        if line.startswith("+") and not line.startswith("+++"):
+            added += 1
+        elif line.startswith("-") and not line.startswith("---"):
+            removed += 1
+    return added, removed
+
+
+def git(repo: Path, *args: str) -> str:
+    result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=False)
+    return result.stdout.strip()
+
+
+def compare(source: Path, target: Path, include: List[str]) -> Tuple[List[str], List[str], List[str]]:
+    src, dst = tree(source), tree(target)
+    if include:
+        src = {name: path for name, path in src.items() if any(fnmatch.fnmatch(name, pattern) for pattern in include)}
+        dst = {name: path for name, path in dst.items() if any(fnmatch.fnmatch(name, pattern) for pattern in include)}
+    added = sorted(set(src) - set(dst))
+    changed = sorted(name for name in set(src) & set(dst)
+                     if not filecmp.cmp(src[name], dst[name], shallow=False) or (src[name].stat().st_mode & 0o111) != (dst[name].stat().st_mode & 0o111))
+    extra = sorted(set(dst) - set(src))
+    return added, changed, extra
+
+
+def sync_copy(skill: str, repo: Path, place: str, args: argparse.Namespace) -> bool:
+    """Report (and maybe update) one vendored copy. Returns True when it differs from this checkout."""
+    target = repo / place / skill
+    label = f"{repo.name}/{place}/{skill}"
+    if target.is_symlink():
+        print(f"  {label}: symlink to {os.readlink(target)}; skipped")
+        return False
+    if not target.is_dir():
+        return False
+    source = SKILLS / skill
+    added, changed, extra = compare(source, target, args.include)
+    if not (added or changed or extra):
+        print(f"  {label}: in sync")
+        return False
+    dirty = git(repo, "status", "--porcelain", "--", f"{place}/{skill}")
+    last = git(repo, "log", "-1", "--format=%h %ad %s", "--date=short", "--", f"{place}/{skill}")
+    print(f"  {label}: {len(added)} to add, {len(changed)} to change, {len(extra)} extra" + (f"; last commit {last}" if last else ""))
+    for name in added:
+        print(f"    + {name}")
+    for name in changed:
+        plus, minus = line_counts(target / name, source / name)
+        print(f"    ~ {name}" + (" (binary or mode)" if plus < 0 else f" (+{plus} -{minus})"))
+        if args.diff and plus >= 0:
+            old = (target / name).read_text(encoding="utf-8").splitlines()
+            new = (source / name).read_text(encoding="utf-8").splitlines()
+            for line in difflib.unified_diff(old, new, f"{label}/{name}", f"ddskills/skills/{skill}/{name}", lineterm=""):
+                print(f"      {line}")
+    for name in extra:
+        print(f"    ? {name} (only in the copy{'; removed' if args.apply and args.delete and not dirty else ''})")
+    if dirty:
+        print(f"    uncommitted changes in this copy; not written:\n      " + dirty.replace("\n", "\n      "))
+        return True
+    if args.apply:
+        for name in added + changed:
+            (target / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source / name, target / name)
+        if args.delete:
+            for name in extra:
+                (target / name).unlink()
+        print(f"    written; review with: git -C {repo} diff -- {place}/{skill}")
+    return True
+
+
+def main(argv: List[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0],
+                                     epilog="Dry run unless --apply is given. Never commits.")
+    parser.add_argument("skills", nargs="*", help="skill folder names under skills/")
+    parser.add_argument("--all", action="store_true", help="every skill in skills/ (dry run only)")
+    parser.add_argument("--repo", action="append", default=[], help="a repository that vendors skills; repeatable")
+    parser.add_argument("--include", action="append", default=[], metavar="GLOB",
+                        help="only files matching this path glob inside the skill, e.g. 'scripts/*'; repeatable")
+    parser.add_argument("--diff", action="store_true", help="print unified diffs of changed text files")
+    parser.add_argument("--apply", action="store_true", help="copy added and changed files into each clean copy")
+    parser.add_argument("--delete", action="store_true", help="with --apply, also remove files only the copy has")
+    args = parser.parse_args(argv)
+    if args.all and args.apply:
+        parser.error("--apply needs named skills, not --all")
+    if args.delete and not args.apply:
+        parser.error("--delete needs --apply")
+    names = sorted(p.name for p in SKILLS.iterdir() if (p / "SKILL.md").exists()) if args.all else args.skills
+    if not names:
+        parser.error("name a skill or pass --all")
+    missing = [name for name in names if not (SKILLS / name / "SKILL.md").exists()]
+    if missing:
+        print(f"error: not a skill in {SKILLS}: {', '.join(missing)}")
+        return 1
+    targets = repos(args.repo)
+    if not targets:
+        print(f"error: no repositories; pass --repo, set DDSKILLS_VENDOR_REPOS or list them in {CONFIG}")
+        return 1
+    differing = 0
+    for skill in names:
+        print(f"{skill}{' (dry run)' if not args.apply else ''}:")
+        found = False
+        for repo in targets:
+            if not repo.is_dir():
+                print(f"  {repo}: not found")
+                continue
+            for place in PLACES:
+                if (repo / place / skill).exists() or (repo / place / skill).is_symlink():
+                    found = True
+                    differing += sync_copy(skill, repo, place, args)
+        if not found:
+            print("  not vendored in any listed repository")
+    print(f"{differing} cop{'y differs' if differing == 1 else 'ies differ'}" + ("" if args.apply else "; nothing written"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

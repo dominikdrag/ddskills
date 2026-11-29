@@ -2,7 +2,7 @@
 
 Agent workflows from my development practice: verifying Apple apps, transcribing recordings locally, and keeping implementation decisions readable after the conversation ends.
 
-Fifteen skills with instructions, executable helpers, templates, and tests. Built around Codex; platform and tool requirements vary by skill.
+Sixteen skills with instructions, executable helpers, templates, and tests. Built around Codex; platform and tool requirements vary by skill.
 
 ## Start here
 
@@ -59,6 +59,7 @@ Installation copies the skill packages; it does not install their runtime depend
 | [transcribe-diarize](skills/transcribe-diarize/SKILL.md) | Completed-file transcription and diarization on the Mac | Apple Silicon, Python 3, Git, Swift, FFmpeg; public model/runtime downloads; WhisperKit CLI for that engine |
 | [orchestrate-implementation-run](skills/orchestrate-implementation-run/SKILL.md) | Several independent implementation slices with one integration owner | Agent delegation; optional implementation-notes skill for justified ledgers; Apple verification skill for Apple work |
 | [implement-spec-tickets](skills/implement-spec-tickets/README.md) | A spec's dependency-ordered tickets built one Workflow at a time, each reviewed by a second model that a Claude agent negotiates with for up to three rounds | Claude Code with the Workflow tool; the Codex CLI for the reviewer model; Git, Node.js and Python 3; the Apple verification skills for Apple work |
+| [delegate-to-codex](skills/delegate-to-codex/SKILL.md) | One tested `codex exec` recipe for a second model's review or a Codex-generated image: explicit model, read-only sandbox, time limit, closed stdin | The Codex CLI, signed in; Perl for the time limit (built into macOS) |
 | [app-social-campaign](skills/app-social-campaign/SKILL.md) | App positioning, finished social assets, captions, and a review pack | Product assets; Node.js, Playwright and Sharp for HTML artwork; Python with Pillow; FFmpeg/ffprobe for video |
 | [app-store-screenshots](skills/app-store-screenshots/SKILL.md) | Screenshot copy, gallery sequencing, authentic device compositions, and checked exports | Current product evidence, real app captures, image inspection, and an appropriate renderer or design tool |
 | [app-store-creative-assets](skills/app-store-creative-assets/SKILL.md) | Static product-page headers and search-results artwork, localized previews and checked delivery packs | Brand/product evidence, image inspection, a suitable renderer; optional Python 3.10+ with Pillow/ImageCms for export checks and packaging |

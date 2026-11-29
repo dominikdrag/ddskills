@@ -76,11 +76,17 @@ echo later >> a.txt
 rc=0; "$run/bin/commit_ticket.sh" T-1 commit >/dev/null 2>&1 || rc=$?; [ $rc -eq 3 ] || fail "commit_ticket.sh committed a tree that moved after the gate ($rc)"
 [ -z "$(git diff --cached --name-only)" ] || fail "commit_ticket.sh left the index staged after a refusal"
 echo a2 > a.txt
+mkdir -p "$work/hooks"; printf '#!/bin/sh\nexit 1\n' > "$work/hooks/commit-msg"; chmod +x "$work/hooks/commit-msg"
+git config core.hooksPath "$work/hooks"
+rc=0; GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid \
+  "$run/bin/commit_ticket.sh" T-1 commit >/dev/null 2>&1 || rc=$?; [ $rc -eq 5 ] || fail "commit_ticket.sh hook rejection exit ($rc)"
+[ -z "$(git diff --cached --name-only)" ] || fail "commit_ticket.sh left the index staged after a rejected commit"
+git config --unset core.hooksPath
 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid \
   "$run/bin/commit_ticket.sh" T-1 commit >/dev/null || fail "commit_ticket.sh commit"
 [ "$("$run/bin/state.py" get T-1 sha)" = "$(git rev-parse HEAD)" ] && [ "$("$run/bin/state.py" get run baseline.tests)" = 9 ] || fail "commit_ticket.sh did not record sha and baseline"
 [ -z "$(git status --porcelain)" ] || fail "commit_ticket.sh left changes behind"
-echo "PASS commit_ticket.sh (moved tree refused, gated tree committed and recorded)"
+echo "PASS commit_ticket.sh (moved tree refused, rejected commit unstaged, gated tree committed and recorded)"
 
 # montage.py: no ImageMagick; long side capped at 7800 px
 if command -v sips >/dev/null 2>&1 || python3 -c 'import PIL' 2>/dev/null; then

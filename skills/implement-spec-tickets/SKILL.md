@@ -118,7 +118,8 @@ later.
    staged tree is not the gate's `snapshot_after`, commits, compares `HEAD^{tree}` with the staged tree, and records `sha`,
    `status: committed` and the gate's test count as `baseline.tests`.
 4. Exit 4 means a hook changed the commit: a formatting-only difference is fine (record the ticket with `state.py`); anything else, re-run
-   the affected checks first. If the hook rejected the commit, fix it and run `commit` again.
+   the affected checks first. Exit 5 means `git commit` failed (a hook rejected it) and the script emptied the index again: fix the
+   cause and run `commit` again.
 
 Push and merge only on the user's word.
 

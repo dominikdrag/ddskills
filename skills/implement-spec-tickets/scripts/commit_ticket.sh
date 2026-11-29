@@ -7,12 +7,13 @@
 #                                      status=committed and baseline.tests (the gate's executed count) in state.json.
 # The base comes from state.json; the gated tree is snapshot_after in the newest of gate-2.json, gate-fix.json, gate.json.
 # Exit codes: 0 ok, 2 usage, 3 refused before committing (index left empty), 4 committed but HEAD's tree differs
-# from the staged tree (a hook rewrote files: check, then record by hand), other: git's own.
+# from the staged tree (a hook rewrote files: check, then record by hand), 5 git commit failed, e.g. a hook rejected
+# it (index emptied again: fix the cause and run commit again), other: git's own.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 run=$(cd "$here/.." && pwd)
 state="$here/state.py"
-[ $# -eq 2 ] || { sed -n '2,11p' "$0"; exit 2; }
+[ $# -eq 2 ] || { sed -n '2,12p' "$0"; exit 2; }
 ticket=$1; mode=$2; t="$run/$ticket"
 git rev-parse --show-toplevel >/dev/null 2>&1 || { echo "run this from the worktree" >&2; exit 2; }
 cd "$(git rev-parse --show-toplevel)"
@@ -44,7 +45,11 @@ case "$mode" in
       refuse "the staged tree $staged is not the gated tree $gated ($gate); the tree moved after the gate or the path list is wrong"
     fi
     git diff --cached --stat
-    git commit -q -F "$t/commit-msg.txt"
+    if ! git commit -q -F "$t/commit-msg.txt"; then
+      git reset -q
+      echo "NOT COMMITTED: git commit failed (a hook rejected it?); the index is empty again. Fix the cause, then run: commit_ticket.sh $ticket commit" >&2
+      exit 5
+    fi
     sha=$(git rev-parse HEAD)
     if [ "$(git rev-parse 'HEAD^{tree}')" != "$staged" ]; then
       git diff --stat "$staged" 'HEAD^{tree}' >&2 || true
@@ -56,5 +61,5 @@ case "$mode" in
     [ -n "$tests" ] && "$state" set run baseline.tests="$tests"
     echo "committed $ticket $sha${tests:+ (baseline.tests=$tests)}"
     ;;
-  *) sed -n '2,11p' "$0"; exit 2 ;;
+  *) sed -n '2,12p' "$0"; exit 2 ;;
 esac

@@ -4,9 +4,11 @@ Read when creating or assessing a product-page header. For a search creative, us
 
 ## Find a product-relevant idea
 
+Before designing, read back what is live in the slot and write one line: its format (still or video) and its idea. New options keep that format unless the user says otherwise. A header sits above the screenshot gallery, so by default it repeats nothing from it: no captures, no gallery photo, no gallery layout.
+
 State what the scene should communicate about the app before describing its style. A daily-planning app might evoke preparing to leave; a relationship app might evoke remembering a shared moment. These are illustrative reasoning examples, not mandatory motifs. Literal UI, realistic photography, crafted illustration and abstraction can all fit when the connection to the product is clear. Do not force realism as a platform requirement.
 
-For requested options, vary the underlying idea, focal subject or composition—not just color grading. Explain each option in one sentence about the product. Retain stable concept IDs across rounds so a later selection cannot be confused with an earlier favorite. Record keep, iterate, drop and selected decisions in the existing project story. Do not restart exploration after the user has chosen a direction.
+For requested options, vary the underlying idea, focal subject or composition—not just color grading. Explain each option in one sentence about the product. When the options are new concepts, send one still per concept and wait for a pick before any full render. Retain stable concept IDs across rounds so a later selection cannot be confused with an earlier favorite. Record keep, iterate, drop and selected decisions in the existing project story. Do not restart exploration after the user has chosen a direction.
 
 In an iteration, turn feedback into observable changes: seating that actually fits two people, appropriately sized objects, a clearer product cue, or a focal subject that survives the crop. Preserve what was selected. When a scene is meant to be realistic, inspect perspective, scale, occlusion and usable space; intentional stylization follows the brief.
 

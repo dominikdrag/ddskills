@@ -18,7 +18,7 @@ Choose the requested placement and formats rather than exporting every supported
 
 ## Verify appearance and provenance
 
-- Inspect the original assets, final composition, every distinct localization and the small preview. Check recognizable branding, exact case, font loading and glyphs, headline fit, meaningful contrast, key-detail geometry and the intended crop. UI captures remain faithful and uniformly scaled.
+- Inspect the original assets, final composition, every distinct localization and the small preview. Check recognizable branding, exact case, font loading and glyphs, headline fit, meaningful contrast, key-detail geometry and the intended crop. UI captures remain faithful and uniformly scaled. Every phone in one asset shows the same status-bar time (9:41).
 - Label safe areas and simulated overlays by origin: current Apple template, observed preview, user constraint or estimate. A local review page does not prove Apple's final presentation.
 - Verify image format, dimensions, RGB color, alpha absence, color profile and source/export hashes. Source provenance and a valid file are independent of visual quality.
 - Revisions refresh the affected previews, review labels/links, manifests, checksums and archives. Compare hashes for approved outputs outside the revision scope. Do not leave old favorites labeled as selected.

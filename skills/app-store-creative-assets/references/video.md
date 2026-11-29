@@ -53,7 +53,7 @@ Story fields the scripts read; other fields pass through to the page:
 
 The scripts need Node with `playwright-core` (set `NODE_PACKAGES` to its `node_modules`), a Chrome or Chromium binary in `CHROME_BIN`, ffmpeg with libx264, and Python 3.10+ with Pillow. Evidence stays outside the project.
 
-1. **Stills.** Render a few moments per locale and settle the layout before a full render. Done when the stills pass and show the intended states.
+1. **Stills.** Render a few moments per locale and settle the layout before a full render. When the options are new concepts, send one still per concept and wait for a pick before any full render; first read back the live slot as [headers](headers.md#find-a-product-relevant-idea) says. Done when the stills pass and show the intended states.
 
    ```sh
    node /path/to/app-store-creative-assets/scripts/render_video.mjs story.json --page page.html --evidence /path/outside/project --stills 0,4,8

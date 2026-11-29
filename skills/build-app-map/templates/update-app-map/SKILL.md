@@ -55,7 +55,7 @@ A Claude session publishes pending files before any other update:
 
 ## Design canvases
 
-- New design work gets its own Design canvas, never pages in the App Map. Its sources and generators live in `ai-docs/designs/<slug>/` and are committed, never only in a scratchpad.
+- New design work gets its own Design canvas, never pages in the App Map. Its sources and generators live in `ai-docs/designs/<YYYY-MM-DD>-<topic>/` and are committed, never only in a scratchpad; a design folder that already exists keeps its name.
 - **Started:** in the turn that first publishes it, register it in two places, both read live:
   - the README "Design work" list;
   - the Overview note `s_map_design` in `canvas.json`.

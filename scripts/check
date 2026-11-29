@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Run every check this repository has: skill frontmatter, public-content scan, syntax, and the self-tests.
+
+Usage: scripts/check [--fast] [--strict]
+
+  --fast    skip the self-tests (frontmatter, public-content and syntax checks only)
+  --strict  treat a skipped test (missing Node.js or Pillow) as a failure
+
+Public-content scan: fails on a home-directory path other than the /Users/me/ placeholder, and on any
+term listed in ~/.config/ddskills/private-terms (one per line, case-insensitive, # for comments; keep that
+file outside this public repository). Scans tracked and untracked, not ignored files.
+Exits 1 when any check fails.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+ROOT = Path(__file__).resolve().parent.parent
+PRIVATE_TERMS = Path.home() / ".config" / "ddskills" / "private-terms"
+NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+HOME_PATH = re.compile(r"/(?:Users|home)/(?!me/)[A-Za-z0-9._-]+/")
+
+# (label, command, requirement) — the README "Check the helpers" list.
+TESTS: List[Tuple[str, List[str], Optional[str]]] = [
+    ("implement-spec-tickets", ["bash", "skills/implement-spec-tickets/scripts/self_test.sh"], "node"),
+    ("run-apple-verification-loop", [sys.executable, "skills/run-apple-verification-loop/scripts/self_test.py"], None),
+    ("manage-apple-simulators", [sys.executable, "skills/manage-apple-simulators/scripts/self_test.py"], None),
+    ("transcribe-diarize", [sys.executable, "-m", "unittest", "discover", "-s", "skills/transcribe-diarize/tests"], None),
+    ("design-feature-canvas", [sys.executable, "skills/design-feature-canvas/scripts/self_test.py"], None),
+    ("build-app-map", [sys.executable, "skills/build-app-map/tests/self_test.py"], None),
+    ("social-campaign-lab", ["node", "--test", "skills/social-campaign-lab/scripts/campaign-assets.test.mjs"], "node"),
+    ("app-store-creative-assets", [sys.executable, "-m", "unittest", "discover", "-s", "skills/app-store-creative-assets/tests"], "PIL"),
+    ("publish-social-carousels", [sys.executable, "-m", "unittest", "discover", "-s", "skills/publish-social-carousels/tests"], None),
+]
+
+
+def repo_files() -> List[Path]:
+    out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-co", "--exclude-standard", "-z"], capture_output=True, check=True)
+    return [ROOT / name for name in out.stdout.decode().split("\0") if name and (ROOT / name).is_file()]
+
+
+def frontmatter() -> List[str]:
+    problems = []
+    for skill in sorted(p for p in (ROOT / "skills").iterdir() if p.is_dir()):
+        path = skill / "SKILL.md"
+        if not path.exists():
+            problems.append(f"{skill.name}: no SKILL.md")
+            continue
+        text = path.read_text(encoding="utf-8")
+        match = re.match(r"^---\n(.*?)\n---\n", text, re.S)
+        if not match:
+            problems.append(f"{skill.name}: SKILL.md does not start with --- frontmatter ---")
+            continue
+        fields = {}
+        for line in match.group(1).splitlines():
+            key, sep, value = line.partition(":")
+            if sep and not line.startswith((" ", "\t")):
+                fields[key.strip()] = value.strip()
+        name = fields.get("name", "")
+        description = fields.get("description", "")
+        if description.startswith('"') and description.endswith('"'):
+            try:
+                description = json.loads(description)
+            except ValueError:
+                problems.append(f"{skill.name}: description is not a valid quoted string")
+        if name != skill.name:
+            problems.append(f"{skill.name}: name {name!r} differs from the folder name")
+        if not NAME.match(name) or len(name) > 64:
+            problems.append(f"{skill.name}: name must be lowercase words joined by hyphens, at most 64 characters")
+        if not description:
+            problems.append(f"{skill.name}: no description")
+        elif description not in (">", "|", ">-", "|-") and len(description) > 1024:
+            problems.append(f"{skill.name}: description is {len(description)} characters; the limit is 1024")
+    return problems
+
+
+def public_content(files: List[Path]) -> List[str]:
+    terms = []
+    if PRIVATE_TERMS.exists():
+        terms = [line.split("#", 1)[0].strip() for line in PRIVATE_TERMS.read_text(encoding="utf-8").splitlines()]
+        terms = [term for term in terms if term]
+    term_pattern = re.compile("|".join(re.escape(term) for term in terms), re.I) if terms else None
+    problems = []
+    for path in files:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        rel = path.relative_to(ROOT)
+        for number, line in enumerate(text.splitlines(), 1):
+            if HOME_PATH.search(line):
+                problems.append(f"{rel}:{number}: home-directory path; use a placeholder such as /Users/me/ or ~")
+            if term_pattern and (found := term_pattern.search(line)):
+                problems.append(f"{rel}:{number}: private term {found.group(0)!r}")
+    return problems
+
+
+def shebang(path: Path) -> str:
+    try:
+        with path.open("rb") as handle:
+            first = handle.readline(200).decode("utf-8", "replace")
+    except OSError:
+        return ""
+    return first if first.startswith("#!") else ""
+
+
+def syntax(files: List[Path]) -> Tuple[List[str], List[str]]:
+    problems, skipped = [], []
+    node = shutil.which("node")
+    for path in files:
+        rel = path.relative_to(ROOT)
+        line = shebang(path)
+        suffix = path.suffix
+        try:
+            if suffix == ".py" or (not suffix and "python" in line):
+                ast.parse(path.read_text(encoding="utf-8"), filename=str(rel))
+            elif suffix == ".json":
+                json.loads(path.read_text(encoding="utf-8"))
+            elif suffix == ".sh" or (not suffix and re.search(r"\b(ba)?sh\b", line)):
+                result = subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True)
+                if result.returncode:
+                    problems.append(f"{rel}: {result.stderr.strip()}")
+            elif suffix in (".js", ".mjs", ".cjs"):
+                if not node:
+                    skipped.append(f"{rel}: node not found")
+                    continue
+                result = subprocess.run([node, "--check", str(path)], capture_output=True, text=True)
+                if result.returncode:
+                    problems.append(f"{rel}: {result.stderr.strip().splitlines()[-1] if result.stderr.strip() else 'syntax error'}")
+        except SyntaxError as error:
+            problems.append(f"{rel}:{error.lineno}: {error.msg}")
+        except ValueError as error:
+            problems.append(f"{rel}: {error}")
+    return problems, skipped
+
+
+def available(requirement: Optional[str]) -> bool:
+    if requirement is None:
+        return True
+    if requirement == "node":
+        return shutil.which("node") is not None
+    return subprocess.run([sys.executable, "-c", f"import {requirement}"], capture_output=True).returncode == 0
+
+
+def main(argv: List[str]) -> int:
+    if "-h" in argv or "--help" in argv:
+        print(__doc__.strip())
+        return 0
+    unknown = [arg for arg in argv if arg not in ("--fast", "--strict")]
+    if unknown:
+        print(f"unknown option {unknown[0]}; see --help")
+        return 2
+    fast, strict = "--fast" in argv, "--strict" in argv
+    failed, skipped = 0, 0
+    files = repo_files()
+
+    def report(label: str, problems: List[str]) -> None:
+        nonlocal failed
+        print(f"{'FAIL' if problems else 'ok  '} {label}")
+        for problem in problems[:30]:
+            print(f"     {problem}")
+        if len(problems) > 30:
+            print(f"     … {len(problems) - 30} more")
+        failed += bool(problems)
+
+    report("skill frontmatter", frontmatter())
+    report("public content" + ("" if PRIVATE_TERMS.exists() else f" (no {PRIVATE_TERMS}; home paths only)"), public_content(files))
+    problems, syntax_skips = syntax(files)
+    report("syntax (Python, shell, JavaScript, JSON)", problems)
+    for item in syntax_skips:
+        print(f"skip {item}")
+    skipped += len(syntax_skips)
+
+    if not fast:
+        env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+        for label, command, requirement in TESTS:
+            if not available(requirement):
+                print(f"skip {label} (needs {'Pillow' if requirement == 'PIL' else requirement})")
+                skipped += 1
+                continue
+            start = time.time()
+            result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, env=env)
+            seconds = time.time() - start
+            if result.returncode:
+                print(f"FAIL {label} ({seconds:.0f} s): {' '.join(command)}")
+                for line in (result.stdout + result.stderr).strip().splitlines()[-20:]:
+                    print(f"     {line}")
+                failed += 1
+            else:
+                print(f"ok   {label} ({seconds:.0f} s)")
+
+    if strict and skipped:
+        failed += 1
+    print(f"{'FAILED' if failed else 'passed'}: {failed} failing, {skipped} skipped")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -81,7 +81,7 @@ This is an example of creative output, not evidence of campaign performance. The
 
 ## Check the helpers
 
-From a checkout of this repository:
+From a checkout of this repository, `scripts/check` runs all of them after checking skill frontmatter, script syntax and that no home-directory path is committed (`--fast` skips the tests). One at a time:
 
 ```sh
 skills/implement-spec-tickets/scripts/self_test.sh

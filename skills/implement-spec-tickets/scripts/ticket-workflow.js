@@ -123,18 +123,18 @@ const USERFIX = {
   properties: {
     status: { type: 'string', enum: ['done', 'blocked'] },
     fixes: arr({ type: 'object', properties: { summary: STR, test: STR }, required: ['summary'] }),
-    checks: arr(CHECK), questions: arr(QUESTION), notes: STR,
+    snapshot_after: STR, checks: arr(CHECK), questions: arr(QUESTION), notes: STR,
   },
-  required: ['status', 'fixes', 'checks'],
+  required: ['status', 'fixes', 'snapshot_after', 'checks'],
 }
 const GATE = {
   type: 'object',
   properties: {
     status: { type: 'string', enum: ['pass', 'fail', 'blocked'] }, checks: arr(CHECK),
     executed_tests: { type: 'integer' }, baseline_tests: { type: 'integer' }, flakes: STRS, failures: STRS,
-    fixes: STRS, production_changes: STRS, questions: arr(QUESTION), notes: STR,
+    fixes: STRS, production_changes: STRS, snapshot_after: STR, questions: arr(QUESTION), notes: STR,
   },
-  required: ['status', 'checks', 'executed_tests', 'baseline_tests', 'failures', 'production_changes', 'fixes'],
+  required: ['status', 'checks', 'executed_tests', 'baseline_tests', 'failures', 'production_changes', 'fixes', 'snapshot_after'],
 }
 
 // ---------- prompts (frozen: changeable rules live in RUN files, not here) ----------
@@ -152,9 +152,11 @@ Long commands (builds, test runs, snapshot runs, reviewer calls) run in the back
 
 Stop-and-ask: when the work needs a product, privacy, data-format or notification decision that decisions.md and ticket.md leave open, or touches an area decisions.md lists under stop-and-ask, return status "blocked" with the question (blocking: true) and your recommended answer; the main session asks the user. In a review round, follow review-negotiation.md instead: such a finding becomes an open item for the user and the round continues.
 
-Evidence: each check you rely on records its exact command, exit code, executed-test count and raw log path. A run with zero executed tests proves nothing.
+Evidence: each check you rely on records its exact command, exit code, executed-test count and raw log path. A run with zero executed tests proves nothing. List under checks only commands that must pass (exit 0); record negative controls (a command you expect to fail, such as proving a test catches a bug) in notes, never under checks.
 
 Before you return, write your result object as JSON to ${file}.`
+
+const LINT = `Lint compares with the base: run the same lint command on an export of ${A.base} (\`git archive ${A.base} | tar -x -C <empty temporary folder outside the worktree>\`) and fail only on violations that are new or grown in this tree; a violation the base already has is not a failure. Record that comparison as the lint check (exit 0 when nothing is new or grown) with both raw log paths.`
 
 const DIFF = `the change since ${A.base}: \`git diff ${A.base}\` plus the untracked files from \`git ls-files --others --exclude-standard\``
 
@@ -192,15 +194,15 @@ Inputs: base ${A.base}; reviewer files in ${T}/reviewer/; ${n === 1 ? `the lates
 
 const userFixPrompt = () => `${common('user-fix', `${T}/user-fix.json`)}
 
-The review limit was reached and the user has answered. Read the last round in ${T}/rounds/, ${T}/gate-fix.json when it exists (its G-numbered fixes), and the section "${A.ticket} review answers" in ${RUN}/decisions.md, which answers each open item and unreviewed fix by its id. Apply exactly what the user decided, each fix with a test where behaviour changes, and run the affected checks. Return "done" with the fixes and checks.`
+The review limit was reached and the user has answered. Read the last round in ${T}/rounds/, ${T}/gate-fix.json when it exists (its G-numbered fixes), and the section "${A.ticket} review answers" in ${RUN}/decisions.md, which answers each open item and unreviewed fix by its id. Apply exactly what the user decided, each fix with a test where behaviour changes, and run the affected checks. Then take a snapshot with \`${BIN}/snapshot.sh\` and report its id as snapshot_after: the user decided these fixes, so the gate counts that tree as reviewed. Return "done" with the fixes, the snapshot and the checks.`
 
 const gatePrompt = (name) => `${common(name, `${T}/${name}.json`)}
 
-Take a snapshot with \`${BIN}/snapshot.sh\` first. Run the full gate project.md configures on the current tree: the full test suite, the ${A.fullSnapshots ? 'full' : 'filtered'} snapshot compare and the string-catalog and localization checks when the project has them, format and lint in check-only mode. Re-run a failing test once on its own to tell a flake from a real failure; list each check once, with its final result, and name flakes under flakes. Take a second snapshot at the end; if the tree changed, list the changed non-test files under production_changes. Read the baseline executed-test count from ${RUN}/state.json and report it as baseline_tests; an executed count below it counts as a failure unless the diff deliberately removes tests. Return "pass" only when every gate check passed with proof; otherwise "fail" with each failure named.`
+Take a snapshot with \`${BIN}/snapshot.sh\` first. Run the full gate project.md configures on the current tree: the full test suite, the ${A.fullSnapshots ? 'full' : 'filtered'} snapshot compare and the string-catalog and localization checks when the project has them, format and lint in check-only mode. Re-run a failing test once on its own to tell a flake from a real failure; list each check once, with its final result, and name flakes under flakes. ${LINT} Take a second snapshot at the end and report its id as snapshot_after; if the tree changed, list the changed non-test files under production_changes. Read the baseline executed-test count from ${RUN}/state.json and report it as baseline_tests; an executed count below it counts as a failure unless the diff deliberately removes tests. Return "pass" only when every gate check passed with proof; otherwise "fail" with each failure named.`
 
 const gateFixPrompt = () => `${common('gate-fix', `${T}/gate-fix.json`)}
 
-Read ${T}/gate.json (and ${T}/gate-fix.json if an earlier attempt left one). Fix the root cause of each real failure (a flake that passed alone is not one) and list each fix under fixes as "G1: <summary> (<paths>)", numbering on from any earlier attempt. Under production_changes, list every non-test source file that differs between the last reviewed tree (the snapshot_after of the newest file in ${T}/rounds/) and a fresh \`${BIN}/snapshot.sh\` taken after your fixes (\`git diff --name-only <reviewed id> <fresh id>\`), which includes changes by earlier gate-fix attempts; an empty list when there are none. Then run the whole gate again as project.md configures it (check-only format and lint, each check listed once with its final result) and report baseline_tests from ${RUN}/state.json. Return "pass" only when the whole gate passed.`
+Read ${T}/gate.json (and ${T}/gate-fix.json if an earlier attempt left one). Fix the root cause of each real failure (a flake that passed alone is not one) and list each fix under fixes as "G1: <summary> (<paths>)", numbering on from any earlier attempt. Under production_changes, list every non-test source file that differs between the last reviewed tree and a fresh \`${BIN}/snapshot.sh\` taken after your fixes (\`git diff --name-only <reviewed id> <fresh id>\`), which includes changes by earlier gate-fix attempts; an empty list when there are none. The last reviewed tree is the snapshot_after of ${T}/user-fix.json when it exists (the user decided those fixes; never send them back to review), otherwise the snapshot_after of the newest file in ${T}/rounds/. Then run the whole gate again as project.md configures it (check-only format and lint, each check listed once with its final result). ${LINT} Report baseline_tests from ${RUN}/state.json, and report a snapshot taken after the gate as snapshot_after. Return "pass" only when the whole gate passed.`
 
 // ---------- stage runner ----------
 let agentsUsed = 0

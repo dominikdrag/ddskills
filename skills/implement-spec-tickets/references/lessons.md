@@ -26,4 +26,11 @@ rule in this skill and the evidence for it.
 | Progress note after every ticket | Owners asked "how is it going" three or four times per run. |
 | `state.json` re-read before any status claim | A post-compaction summary claimed nothing was waiting while a human-only ticket had open items. |
 | Keep the computer awake for the run | A sleeping Mac stopped a run for about eight hours. |
+| The watchdog reports only when the API is reachable | Network outages left runs idle for about 34 hours in all; each wake-up died on the same API error until the owner clicked "Try again". |
+| `state.json` changes go through `state.py`; commits through `commit_ticket.sh` | Dozens of inline edits per run slipped on the schema (`commit` for `sha`, tickets as a list), and the same stage, tree-compare and commit block was typed for every ticket. |
+| Checks list only commands that must pass; lint is compared with the base | A deliberate negative control listed as a check, and a lint error already in the base, each failed a ticket that was fine. |
+| Fixes the user decided are not reviewed again | The gate sent a user-approved fix back to review after the round limit, pausing the ticket a second time. |
+| Search `decisions.md` before proposing a proof or a manual step | A route the run had recorded as dropped (simulator sign-in) was proposed again two days later. |
+| Run-local script fixes are diffed and listed at hand-back | Two fixes made in a run's `bin/` never reached the skill, and the next run hit the same failures. |
+| `montage.py` needs no ImageMagick and caps the long side at 7800 px | `magick` was prescribed but not installed; workers wrote their own montage scripts, and a 17836 px montage had to be resized and re-sent. |
 | Reviewer calls pass the model and a read-only sandbox explicitly | The local Codex config defaulted to another model with full disk access; `codex exec resume` has no `-s` flag, so the sandbox goes through `-c sandbox_mode=read-only`. |

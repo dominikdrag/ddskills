@@ -6,7 +6,7 @@ negotiator runs a second model through the Codex CLI, judges every finding again
 until they agree, and applies the agreed fixes; anything still open after the last round goes to the user. Only the main session commits,
 updates the issue tracker and talks to the user, after each ticket, with a progress note.
 
-Agent instructions live in [SKILL.md](SKILL.md); `scripts/ticket-workflow.js` runs one ticket and `scripts/closing-workflow.js` the closing checks. Load the references when their branch is active:
+Agent instructions live in [SKILL.md](SKILL.md); `scripts/ticket-workflow.js` runs one ticket and `scripts/closing-workflow.js` the closing checks. The main loop's helpers are `state.py` (run state), `commit_ticket.sh` (per-ticket commit), `montage.py` (screenshot montage) and `watchdog.sh` (stall alarm that waits out network outages). Load the references when their branch is active:
 
 - [review negotiation](references/review-negotiation.md): the negotiator's protocol for one round;
 - [run files](references/run-files.md): the run folder, `state.json` and `ticket.md`;

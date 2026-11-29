@@ -22,6 +22,10 @@ session scratchpad, `/tmp` or a folder inside the worktree. Put bulk output (Der
 
 - Before any status claim, and after any compaction or restart, re-read it with `decisions.md`, `for-user.md` and the tracker's human-only
   tickets.
+- Change it only through `RUN/bin/state.py get|set <ticket|run> key=value…`, which checks keys and types against run-files.md and
+  writes atomically; never edit it inline.
+- Before proposing a proof, or asking the user to do a manual step, search `decisions.md` for it. A route recorded as failed or dropped
+  stays dropped unless the user reopens it.
 - After a restart, reconcile it with git: a ticket marked running whose commit (the line that closes it) is already on the branch is
   committed. Finish its tracker and state updates rather than launching it again.
 
@@ -33,8 +37,9 @@ the tickets need from elsewhere (uncommitted boards, say) are read by absolute p
 Read the spec and every ticket with its blocker relations, the repository's agent, testing and review-budget rules, and the documents the
 spec names. Write:
 
-- `RUN/project.md`: the exact commands for generation, focused tests, the full suite, the build-cache path, format and lint, and how to make
-  a screenshot montage, plus the architecture rules agents follow. When the project has them, add snapshot record/compare, string and
+- `RUN/project.md`: the exact commands for generation, focused tests, the full suite, the build-cache path, format and lint, the absolute
+  folder of the design boards, and the montage command (`python3 RUN/bin/montage.py <out.png> <png>…`, unless the project has its own), plus
+  the architecture rules agents follow. Write it fresh from the repository's current rules, never copied from an earlier run. When the project has them, add snapshot record/compare, string and
   localization checks, and the simulator claim. Agents read this file, not the repository's rule files.
 - `RUN/decisions.md`: settled answers, the stop-and-ask list (areas where agents return a question instead of choosing), the review settings
   (round limit, auto-fix scope) and any explicit user override of the repository's review budget.
@@ -68,8 +73,8 @@ Write the answers to `decisions.md`. Questions that arise mid-run follow the sam
    `state.json`. If a full snapshot compare takes over ten minutes, set `fullSnapshots` on every few tickets and on the closing run, and
    gate the rest on a filtered compare.
 4. Keep the computer awake for the run: the host's keep-awake tool, or `caffeinate -i` as a tracked background task.
-5. Start `RUN/bin/watchdog.sh 25 RUN <source folders>` as a tracked background task. It exits when nothing changed for 25 minutes; when it
-   fires, find the stalled stage, then re-arm it.
+5. Start `RUN/bin/watchdog.sh 25 RUN <source folders>` as a tracked background task. It exits when nothing changed for 25 minutes, but
+   only once the API answers again, and then says how long the network was down; when it fires, find the stalled stage, then re-arm it.
 6. Smoke tests:
    - `RUN/bin/reviewer.sh smoke <empty folder outside the worktree>` must print three PASS lines (schema output, thread memory, read-only in
      force). Every review depends on them.
@@ -103,17 +108,17 @@ The returned `resume` carries the stage, the round and `roundsDone`; pass it bac
 ticket holds the chain, because later tickets build on it in the same checkout; a ticket with no changes yet may be skipped and taken up
 later.
 
-**Commit**, once per ticket, after the gate:
+**Commit**, once per ticket, after the gate, with `RUN/bin/commit_ticket.sh` from the worktree:
 
-1. `git diff --cached` is empty.
-2. Stage the ticket's paths: `git diff --name-only <base>` plus `git ls-files --others --exclude-standard`. Read the list first: everything
-   on it must belong to this ticket.
-3. `git diff --cached --stat`, and record the staged tree: `git write-tree`.
-4. `git commit -F RUN/<ticket>/commit-msg.txt` in the repository's message format, with a body saying why and what, and the line that
-   closes the ticket.
-5. Compare `HEAD^{tree}` with the recorded tree, and look for hook rewrites left in the worktree. A formatting-only difference is fine
-   (re-stage and commit again if the hook rejected the commit). Anything else: re-run the affected checks before recording the ticket.
-6. Set the baseline test count in `state.json` to this ticket's gate count.
+1. Write `RUN/<ticket>/commit-msg.txt` in the repository's message format, with a body saying why and what, and the line that closes the
+   ticket.
+2. `commit_ticket.sh <ticket> paths` lists the paths changed since `base` (tracked and untracked). Read the list: everything on it must
+   belong to this ticket.
+3. `commit_ticket.sh <ticket> commit` checks that the index is empty, stages exactly those paths, refuses (index emptied again) when the
+   staged tree is not the gate's `snapshot_after`, commits, compares `HEAD^{tree}` with the staged tree, and records `sha`,
+   `status: committed` and the gate's test count as `baseline.tests`.
+4. Exit 4 means a hook changed the commit: a formatting-only difference is fine (record the ticket with `state.py`); anything else, re-run
+   the affected checks first. If the hook rejected the commit, fix it and run `commit` again.
 
 Push and merge only on the user's word.
 
@@ -145,7 +150,9 @@ positions), plus deviations and questions. Tick the acceptance boxes. Mark the t
    - the closing results and device-only checks;
    - commits on the branch and drift on the target;
    - one merge question.
-4. Release the run's resources, whether the run finished or stopped paused:
+4. Diff `RUN/bin` against the skill's `scripts/` (`diff -r <skill>/scripts RUN/bin`) and list every run-local fix in the hand-back for
+   porting to the skill.
+5. Release the run's resources, whether the run finished or stopped paused:
    - release the simulator claim, if any;
    - stop the keep-awake task and the watchdog;
    - comment on the spec issue that the run ended.

@@ -41,4 +41,69 @@ t1=$("$here/snapshot.sh"); echo b > b.txt; t2=$("$here/snapshot.sh")
 [ "$(git diff --name-only "$t1" "$t2")" = "b.txt" ] || fail "snapshot.sh misses untracked files"
 [ -z "$(git diff --cached --name-only)" ] || fail "snapshot.sh touched the index"
 echo "PASS snapshot.sh"
+
+# state.py: its keys match the run-files.md example; typed values; unknown keys and tickets refused; atomic write
+python3 -I - "$here/state.py" "$here/../references/run-files.md" <<'PY' || fail "state.py keys differ from run-files.md"
+import importlib.util, json, re, sys
+spec = importlib.util.spec_from_file_location("state", sys.argv[1]); state = importlib.util.module_from_spec(spec); spec.loader.exec_module(state)
+doc = json.loads(re.search(r"## state.json\s+```json\n(.*?)```", open(sys.argv[2]).read(), re.S).group(1).replace("…", ""))
+ticket = next(iter(doc["tickets"].values()))
+run_keys = {k for k in state.RUN_KEYS if "." not in k}
+assert set(ticket) == set(state.TICKET_KEYS), (set(ticket) ^ set(state.TICKET_KEYS))
+assert set(doc) - {"tickets"} == run_keys, (set(doc) - {"tickets"}) ^ run_keys
+assert {f"baseline.{k}" for k in doc["baseline"]} <= set(state.RUN_KEYS)
+PY
+st="$work/state.json"; printf '{"order":["T-1"],"baseline":{"tests":5},"tickets":{"T-1":{"status":"running"}}}\n' > "$st"
+"$here/state.py" --state "$st" set T-1 sha=0123456 status=committed roundsDone=2 || fail "state.py set"
+[ "$("$here/state.py" --state "$st" get T-1 sha)" = 0123456 ] || fail "state.py keeps a sha as a string"
+rc=0; "$here/state.py" --state "$st" set T-1 commit=abc 2>/dev/null || rc=$?; [ $rc -eq 1 ] || fail "state.py accepted an unknown key ($rc)"
+rc=0; "$here/state.py" --state "$st" set T-1 status=done 2>/dev/null || rc=$?; [ $rc -eq 2 ] || fail "state.py accepted a bad status ($rc)"
+rc=0; "$here/state.py" --state "$st" set T-9 status=pending 2>/dev/null || rc=$?; [ $rc -eq 1 ] || fail "state.py created a ticket without --add ($rc)"
+"$here/state.py" --state "$st" set run baseline.tests=7 && [ "$("$here/state.py" --state "$st" get run baseline.tests)" = 7 ] || fail "state.py nested key"
+[ "$(ls -A "$work" | grep -c '^\.state\.')" -eq 0 ] || fail "state.py left a temporary file"
+echo "PASS state.py (keys match run-files.md, typed values, refusals)"
+
+# commit_ticket.sh: refuses a tree that moved after the gate, commits the gated tree and records it
+run="$repo/claude-tmp/run"; mkdir -p "$run/T-1"; cp -R "$here" "$run/bin"
+printf 'claude-tmp/\n' > .gitignore; git add .gitignore; git -c user.name=t -c user.email=t@example.invalid commit -q --no-verify -m "chore: ignore run"
+printf '{"order":["T-1"],"baseline":{"tests":5},"tickets":{"T-1":{"base":"%s","status":"running"}}}\n' "$(git rev-parse HEAD)" > "$run/state.json"
+echo a2 > a.txt; echo c > 'c d.txt'
+printf '{"snapshot_after":"%s","executed_tests":9}\n' "$("$here/snapshot.sh")" > "$run/T-1/gate.json"
+printf 'feat: fixture ticket\n\nWhy and what.\n' > "$run/T-1/commit-msg.txt"
+git reset -q
+"$run/bin/commit_ticket.sh" T-1 paths >/dev/null 2>&1 || fail "commit_ticket.sh paths"
+echo later >> a.txt
+rc=0; "$run/bin/commit_ticket.sh" T-1 commit >/dev/null 2>&1 || rc=$?; [ $rc -eq 3 ] || fail "commit_ticket.sh committed a tree that moved after the gate ($rc)"
+[ -z "$(git diff --cached --name-only)" ] || fail "commit_ticket.sh left the index staged after a refusal"
+echo a2 > a.txt
+GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid \
+  "$run/bin/commit_ticket.sh" T-1 commit >/dev/null || fail "commit_ticket.sh commit"
+[ "$("$run/bin/state.py" get T-1 sha)" = "$(git rev-parse HEAD)" ] && [ "$("$run/bin/state.py" get run baseline.tests)" = 9 ] || fail "commit_ticket.sh did not record sha and baseline"
+[ -z "$(git status --porcelain)" ] || fail "commit_ticket.sh left changes behind"
+echo "PASS commit_ticket.sh (moved tree refused, gated tree committed and recorded)"
+
+# montage.py: no ImageMagick; long side capped at 7800 px
+if command -v sips >/dev/null 2>&1 || python3 -c 'import PIL' 2>/dev/null; then
+  python3 -I - "$here" "$work/shots" <<'PY'
+import os, sys
+sys.path.insert(0, sys.argv[1]); import montage
+os.makedirs(sys.argv[2])
+for i in range(40):
+    montage.write_png(f"{sys.argv[2]}/s{i:02}.png", 120, [bytes([i * 6, 100, 200]) * 120] * 260)
+PY
+  "$here/montage.py" "$work/m.png" "$work"/shots/*.png --columns 4 --width 600 >/dev/null || fail "montage.py"
+  python3 -c 'import struct,sys; w,h=struct.unpack(">II",open(sys.argv[1],"rb").read()[16:24]); sys.exit(0 if max(w,h)<=7800 and min(w,h)>0 else 1)' "$work/m.png" || fail "montage.py long side"
+  echo "PASS montage.py (long side at most 7800 px)"
+else
+  echo "SKIP montage.py (needs macOS sips or Pillow)"
+fi
+
+# watchdog.sh: holds STALLED while the probe fails, then reports the outage
+probe="$work/probe"
+WATCHDOG_TICK=1 WATCHDOG_PROBE_URL="file://$probe" "$here/watchdog.sh" 1 "$work/shots" > "$work/wd.log" &
+wd=$!; sleep 4
+grep -q STALLED "$work/wd.log" && fail "watchdog.sh reported STALLED while offline"
+touch "$probe"; wait $wd
+grep -q 'STALLED: .*network was down [0-9]* min' "$work/wd.log" || fail "watchdog.sh outage report: $(cat "$work/wd.log")"
+echo "PASS watchdog.sh (waits for the API, reports the outage)"
 echo "all offline checks passed; run 'reviewer.sh smoke <empty-dir>' to check the reviewer model"

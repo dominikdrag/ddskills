@@ -21,6 +21,7 @@ RUN/
     reviewer/              thread_id, rN.prompt.md, rN.json, rN.events.jsonl, rN-reply.prompt.md, rN-reply.json (agents)
     logs/                  bg.sh logs and exit files (agents)
     commit-msg.txt         (main loop)
+    paths.nul              the ticket's paths since base, from commit_ticket.sh paths (main loop)
   closing/                 gate.json, sweep.json, review.json, reviewer/, logs/ (closing workflow)
 ```
 
@@ -45,6 +46,12 @@ RUN/
   }
 }
 ```
+
+Change `state.json` only through `bin/state.py`: it accepts exactly the keys above (top-level keys as `run`, nested ones with dots such as
+`baseline.tests`) and writes atomically. A new key belongs here first, then in `state.py`'s key table; the self-test checks they match.
+
+Gate results (`gate.json`, `gate-fix.json`, `gate-2.json`) carry `snapshot_after`, the tree the gate passed on; `user-fix.json` carries
+the tree after the user's decided fixes, which later gate fixes count as reviewed.
 
 ## ticket.md
 

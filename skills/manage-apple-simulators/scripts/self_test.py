@@ -24,6 +24,8 @@ HUMAN_AGENT_NAMES = ["agent-sim playground iPad", "agent-sim test"]  # named by 
 KEPT_NAMES = {"iPhone 17 Pro", "My Test Phone", *HUMAN_AGENT_NAMES}
 IOS27 = "com.apple.CoreSimulator.SimRuntime.iOS-27-0"
 IOS26 = "com.apple.CoreSimulator.SimRuntime.iOS-26-5"
+IOS27_2_DUO = "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4"  # a newer runtime for one model only
+DUO = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"
 PRO = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"
 PHYS_A, PHYS_A_HW = "FF186CEE-D499-5425-A02E-C4642257354E", "00008140-00010D9A2E10801C"
 PHYS_B, PHYS_B_HW = "7B69E2C3-E7EB-5052-BA15-B29FD9CDE8ED", "00008030-000A4D291191802E"
@@ -195,12 +197,14 @@ def initial_state() -> Dict[str, Any]:
         device_type("iPhone 17 Pro", PRO, "iPhone"),
         device_type("iPhone 17", "com.apple.CoreSimulator.SimDeviceType.iPhone-17", "iPhone"),
         device_type("Apple Watch Ultra 4 (49mm)", "com.apple.CoreSimulator.SimDeviceType.Watch", "Apple Watch"),
+        device_type("iPhone Duo", DUO, "iPhone"),
     ]
     supported = [{"identifier": t["identifier"], "name": t["name"]} for t in types[:2]]
 
-    def runtime(identifier: str, version: str, build: str, platform: str = "iOS", available: bool = True) -> Dict[str, Any]:
+    def runtime(identifier: str, version: str, build: str, platform: str = "iOS", available: bool = True,
+                only: Any = None) -> Dict[str, Any]:
         return {"identifier": identifier, "version": version, "buildversion": build, "platform": platform,
-                "isAvailable": available, "supportedDeviceTypes": supported}
+                "isAvailable": available, "supportedDeviceTypes": only or supported}
 
     phone = {"platform": "iOS", "reality": "physical", "marketingName": "iPhone 16 Pro Max"}
     return {
@@ -210,10 +214,11 @@ def initial_state() -> Dict[str, Any]:
             runtime(IOS26, "26.5", "23F77"),
             runtime(IOS27, "27.0", "24A5390f"),
             runtime(IOS27, "27.0", "24A434"),
+            runtime(IOS27_2_DUO, "27.2", "24B91016s", only=[{"identifier": DUO, "name": "iPhone Duo"}]),
             runtime("com.apple.CoreSimulator.SimRuntime.watchOS-27-0", "27.0", "24R5325f", platform="watchOS"),
             runtime("com.apple.CoreSimulator.SimRuntime.iOS-28-0", "28.0", "25A1", available=False),
         ],
-        "actualBuilds": {IOS27: "24A434", IOS26: "23F77"},
+        "actualBuilds": {IOS27: "24A434", IOS26: "23F77", IOS27_2_DUO: "24B91016s"},
         "devices": {
             "AAAAAAAA-0000-4000-8000-000000000001": {"name": "iPhone 17 Pro", "runtime": IOS27, "state": "Booted"},
             "AAAAAAAA-0000-4000-8000-000000000002": {"name": "My Test Phone", "runtime": IOS26, "state": "Shutdown"},
@@ -417,6 +422,15 @@ def test_claims(h: Harness, a: int, b: int) -> Dict[str, Dict[str, Any]]:
     h.check("24A434" in stderr, f"build mismatch names the booted build: {stderr}")
     h.check(h.snapshot() == before, "build mismatch leaves no simulator or claim behind")
     h.check(any(call[:2] == ["simctl", "create"] for call in h.fake()["calls"][creates:]), "mismatch did create, then undo")
+    unsupported = h.run("claim", "--owner-pid", str(a), "--worktree", wt_c, "--os", "27.2", "--json", expect=3)
+    report = json.loads(unsupported.stdout)
+    h.check(report["status"] == "blocked" and report["exitCode"] == 3, f"blocked claim prints JSON: {unsupported.stdout}")
+    h.check("iPhone 17 Pro is not supported" in report["message"] and IOS27_2_DUO in report["message"],
+            f"block names the runtimes tried: {report}")
+    duo = h.claim(b, h.worktree("wt-duo"), "--model", "iPhone Duo")
+    h.check((duo["model"], duo["os"], duo["runtimeBuild"]) == ("iPhone Duo", "27.2", "24B91016s"),
+            f"a model-specific runtime serves its own model: {duo}")
+    h.release(b, h.worktree("wt-duo"))
     pinned = h.claim(a, wt_c, "--runtime-build", "24A434")
     h.check(pinned["runtimeBuild"] == "24A434", "matching --runtime-build")
 

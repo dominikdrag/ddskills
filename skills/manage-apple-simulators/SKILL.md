@@ -32,7 +32,8 @@ It prints `claim <id>`, `udid <udid>`, `destination platform=iOS Simulator,id=<u
 `services slim, kept on: <categories>` or `services stock`, `reused yes|no`, and `expires <time>`, one per line; `--json` prints one object.
 The first claim takes about 40 seconds (create, slim, and first boot).
 
-The default device is `iPhone 17 Pro` on the newest installed iOS runtime. Ask for another one only when the work depends on it:
+The default device is `iPhone 17 Pro` on the newest installed iOS runtime that supports it (a runtime made for one model only, such as
+`iOS-27-2-iPhone19-4`, is skipped for other models). Ask for another one only when the work depends on it:
 
 - `--model NAME`: exact device type name, for example `--model 'iPhone 17'`.
 - `--os VERSION`: for example `--os 26.5`; `--os 27` takes the newest installed `27.x`.
@@ -54,6 +55,9 @@ Ask for more only when the work needs it, for example UI tests that use the syst
   (HealthKit), `connectivity` (Watch connectivity), `search` (Spotlight, Files recents). `simslim profiles` lists them all.
 - `--stock`: keep every service on.
 
+Time-triggered local notifications are not delivered on a slim simulator, also with `--keep-services widgets`; claim with `--stock` to test
+reminders or notifications.
+
 On a reused slim claim, either option changes that simulator's services and reboots it (about 15 seconds); a stock claim stays stock. Unit
 tests and snapshot tests of your own views do not need these services.
 
@@ -62,7 +66,8 @@ The script claims iPhone and iPad simulators only; for other simulator platforms
 Snapshot tests: claim the model and OS the repository pins, and add `--runtime-build` when its reference images were recorded on a specific build.
 
 Exit codes: `0` ready; `2` invalid or refused request; `3` blocked (model or runtime not installed, runtime build mismatch, device held by someone
-else, device not found); `1` unexpected error. On `3`, report the work as blocked and quote the script's message.
+else, device not found); `1` unexpected error. On `3`, report the work as blocked and quote the script's message. With
+`--json`, a refused or blocked result is also printed on stdout as `{"status", "message", "exitCode"}`.
 
 The step is done when you have the `udid` and `destination`, or a blocked result to report.
 

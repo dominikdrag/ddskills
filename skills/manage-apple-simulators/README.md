@@ -10,7 +10,7 @@ from this skill.
 ## How it works
 
 1. **Claim.** `simulators.py claim` creates an `agent-sim <claim-id> <model> <os>` simulator (default `iPhone 17 Pro` on the newest installed
-   iOS runtime), boots it, records the runtime build it actually got, and prints its UDID and `xcodebuild` destination. Snapshot work can ask
+   iOS runtime that supports the model), boots it, records the runtime build it actually got, and prints its UDID and `xcodebuild` destination. Snapshot work can ask
    for a model, OS version, and runtime build. When [simslim](https://github.com/MobAI-App/simslim) is installed, the simulator boots slim:
    background services the tests do not need are off, so it uses about 0.9 GB instead of 2.3 GB or more. StoreKit, push, and universal
    links keep working ([`assets/simslim-profile.json`](assets/simslim-profile.json)); `--keep-services` keeps more categories on, `--stock`

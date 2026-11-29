@@ -391,12 +391,29 @@ def resolve_target(model: Optional[str], os_version: Optional[str], build: Optio
         installed = ", ".join(sorted({f"iOS {r.get('version')} ({r.get('buildversion')})" for r in runtimes}))
         wanted = f"iOS {os_version or '(newest)'}" + (f" build {build}" if build else "")
         raise blocked(f"no installed runtime matches {wanted}. Installed: {installed or 'none'}. {INSTALL_HINT}")
-    runtime = max(matching, key=lambda entry: version_key(entry.get("version")))
-    supported = runtime.get("supportedDeviceTypes")
-    if isinstance(supported, list) and supported:
-        if device_type.get("identifier") not in {item.get("identifier") for item in supported if isinstance(item, dict)}:
-            raise blocked(f"{device_type.get('name')} is not supported by iOS {runtime.get('version')}")
+    fitting = [entry for entry in matching if supports(entry, device_type)]
+    if not fitting:
+        tried = ", ".join(runtime_text(entry) for entry in matching)
+        raise blocked(f"{device_type.get('name')} is not supported by any matching runtime. Tried: {tried}. {INSTALL_HINT}")
+    runtime = max(fitting, key=lambda entry: version_key(entry.get("version")))
+    newest = version_key(runtime.get("version"))
+    skipped = [entry for entry in matching if entry not in fitting and version_key(entry.get("version")) > newest]
+    if skipped:
+        note(f"note: skipped newer {', '.join(runtime_text(entry) for entry in skipped)}: "
+             f"{device_type.get('name')} is not supported there")
     return device_type, runtime
+
+
+def supports(runtime: Device, device_type: Device) -> bool:
+    """True when the runtime lists this device type; an empty or missing list means every type."""
+    supported = runtime.get("supportedDeviceTypes")
+    if not isinstance(supported, list) or not supported:
+        return True
+    return device_type.get("identifier") in {item.get("identifier") for item in supported if isinstance(item, dict)}
+
+
+def runtime_text(runtime: Device) -> str:
+    return f"iOS {runtime.get('version')} ({runtime.get('buildversion')}, {runtime.get('identifier')})"
 
 
 def dig(value: Any, *keys: str) -> Any:
@@ -1127,6 +1144,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         return args.handler(args)
     except Failure as failure:
+        if getattr(args, "json", False):
+            print(json.dumps({"status": failure.prefix, "message": str(failure), "exitCode": failure.code},
+                             indent=2, sort_keys=True))
         print(f"{failure.prefix}: {failure}", file=sys.stderr)
         return failure.code
     except OSError as error:

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Exercise the artboard lint and the canvas index builder with small fixtures."""
+"""Exercise the artboard lint, the canvas index builder, the option-round scripts and the overflow check with small fixtures."""
 
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,11 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 LINT = SCRIPT_DIR / "lint_artboards.py"
 BUILD = SCRIPT_DIR / "build_canvas.py"
+ADD_OPTIONS = SCRIPT_DIR / "add_option_page.py"
+PICK = SCRIPT_DIR / "pick_option.py"
+OVERFLOW = SCRIPT_DIR / "check_overflow.py"
+sys.path.insert(0, str(SCRIPT_DIR))
+from check_overflow import CHROME  # noqa: E402
 
 
 def artboard(title: str, height: int = 844, body: str = "<p>Hello</p>", width: int = 390) -> str:
@@ -145,6 +151,72 @@ class BuildTests(unittest.TestCase):
         self.assertIn("guides", canvas["boards"]["Gifts-A.dc.html"])
         self.assertIn("arrow1", canvas["notes"])
         self.assertEqual(canvas["designSystems"], [{"namespace": "app"}])
+
+
+class OptionRoundTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp())
+        self.project = self.root / "project"
+        self.project.mkdir()
+        (self.project / "Main.dc.html").write_text(artboard("Overview", height=1120, width=1280), encoding="utf-8")
+        (self.project / "Today.dc.html").write_text(artboard("Today", height=1000), encoding="utf-8")
+        canvas = {"v": 3, "title": "Kept", "pages": [{"id": "overview", "name": "Overview"}],
+                  "boards": {"Main.dc.html": {"x": 0, "y": 0, "w": 1280, "h": 1120, "page": "overview"}},
+                  "order": ["Main.dc.html"], "notes": {"mine": {"x": 1, "y": 1, "text": "hand note"}}}
+        self.canvas_path = self.project / "canvas.json"
+        self.canvas_path.write_text(json.dumps(canvas, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    def canvas(self) -> dict:
+        return json.loads(self.canvas_path.read_text(encoding="utf-8"))
+
+    def add(self) -> subprocess.CompletedProcess:
+        return run(ADD_OPTIONS, str(self.root), "--page", "today-options", "--now", "Today.dc.html", "--options", "A,B,C", "--url", "https://example.invalid/c")
+
+    def test_add_scaffolds_rows_in_the_file_format(self) -> None:
+        result = self.add()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        canvas = self.canvas()
+        self.assertTrue(self.canvas_path.read_text(encoding="utf-8").startswith('{\n  "v": 3'))
+        self.assertEqual(canvas["notes"]["mine"]["text"], "hand note")
+        self.assertEqual(canvas["boards"]["Today.dc.html"]["y"], 0)
+        self.assertEqual(canvas["boards"]["Today-OptionA.dc.html"]["y"], 1000 + 380)
+        self.assertEqual(canvas["boards"]["Today-OptionB.dc.html"]["y"], 1000 + 380 + 1000 + 380)
+        self.assertIn("s_today-options_opt_b", canvas["notes"])
+        self.assertIn("Today · option B", (self.project / "Today-OptionB.dc.html").read_text(encoding="utf-8"))
+        self.assertIn('"project/Today-OptionC.dc.html"', result.stdout)
+        self.assertEqual(run(ADD_OPTIONS, str(self.root), "--page", "today-options", "--now", "Today.dc.html", "--options", "A,B").returncode, 1)
+
+    def test_pick_removes_other_options(self) -> None:
+        self.assertEqual(self.add().returncode, 0)
+        (self.project / "Main.dc.html").write_text(artboard("Overview", height=1120, width=1280, body="<a href=\"Today-OptionA.dc.html\">A</a>"), encoding="utf-8")
+        result = run(PICK, str(self.root), "--page", "today-options", "--keep", "b")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        canvas = self.canvas()
+        self.assertNotIn("Today-OptionA.dc.html", canvas["boards"])
+        self.assertNotIn("Today-OptionC.dc.html", canvas["order"])
+        self.assertNotIn("s_today-options_opt_a", canvas["notes"])
+        self.assertEqual(canvas["notes"]["s_today-options_opt_b"]["text"], "Option B · picked")
+        self.assertTrue((self.root / "unpicked" / "Today-OptionA.dc.html").exists())
+        self.assertFalse((self.project / "Today-OptionA.dc.html").exists())
+        self.assertIn('"project/Today-OptionA.dc.html": null', result.stdout)
+        self.assertIn("links to removed Today-OptionA.dc.html", result.stdout)
+        record = json.loads((self.root / "options.json").read_text(encoding="utf-8"))
+        self.assertEqual(record["pages"]["today-options"]["picked"], "B")
+
+
+@unittest.skipUnless(CHROME, "Google Chrome not found")
+class OverflowTests(unittest.TestCase):
+    def test_overflow_is_reported(self) -> None:
+        directory = Path(tempfile.mkdtemp())
+        fits = directory / "Fits.dc.html"
+        fits.write_text(artboard("Fits"), encoding="utf-8")
+        tall = directory / "Tall.dc.html"
+        tall.write_text(artboard("Tall", body="<div style=\"height: 1200px\">x</div>"), encoding="utf-8")
+        self.assertEqual(run(OVERFLOW, str(fits)).returncode, 0)
+        result = run(OVERFLOW, str(tall))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("taller than the board", result.stdout)
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 if __name__ == "__main__":

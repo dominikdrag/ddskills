@@ -1,6 +1,6 @@
 ---
 name: design-feature-canvas
-description: "Turn a list of proposed features for an existing app into a Claude Design feature canvas: phone artboards grouped by page, one row per feature, verdict notes and a linked overview. Use when the user wants mockups or design propositions for feature ideas, a shortlist, a roadmap or a paid tier in Claude Design; not for building screens in code or tweaking one existing design."
+description: "Turn proposed features for an app into a Claude Design feature canvas: phone artboards grouped by page, one row per feature, verdict notes and a linked overview; also runs option rounds (a Now row and two or more redesign options for one existing screen, then the pick) and canvases for a new app. Use when the user wants mockups, design propositions or options for feature ideas, a shortlist, a roadmap, a paid tier, a redesign of one screen or a new app in Claude Design; not for building screens in code or for syncing an App Map."
 ---
 
 # Design Feature Canvas
@@ -11,7 +11,7 @@ Each row is an isolated **lane**: the shipped app plus that one feature, so a re
 
 The canvas is the deliverable. Draw artboards directly in the Design type's `.dc.html` format; intermediate HTML mockups only double the work.
 
-Resolve this skill's installed directory as `<skill-dir>` for the helper commands. Work in one folder, `<root>`, that outlives the session: the canvas source belongs in the app repository (for example `ai-docs/designs/<YYYY-MM-DD>-<topic>/`), never a scratchpad, `/tmp` or `~/Dev/tmp`; leave the regenerable `_guide/` copies uncommitted: `<root>/_guide/` holds `tokens.md`, `contract.md`, the skeletons and copies of the type's reference pages for agents; `<root>/project/` holds the artboards and `canvas.json`, the only files published; `<root>/rows.json` collects the rows.
+Resolve this skill's installed directory as `<skill-dir>` for the helper commands. Work in one folder, `<root>`, that outlives the session: the canvas source belongs in the app repository (for example `ai-docs/designs/<YYYY-MM-DD>-<topic>/`), never a scratchpad, `/tmp` or `~/Dev/tmp`; leave the regenerable `_guide/` copies uncommitted: `<root>/_guide/` holds `tokens.md`, `contract.md`, the skeletons and copies of the type's reference pages for agents; `<root>/project/` holds the artboards and `canvas.json`, the only files published; `<root>/rows.json` collects the rows. A design folder that already exists keeps its name. Commit `project/`, `rows.json` and `options.json`.
 
 ## Steps
 
@@ -33,11 +33,20 @@ Resolve this skill's installed directory as `<skill-dir>` for the helper command
 
 9. **Write the overview and the index.** Write `Main.dc.html` at 1280 px wide: the canvas purpose (proposals, not an approved plan), one card per page with a link per feature to its first artboard and its size or score, the shared rules, and the "not designed on purpose" list. Then run `python3 <skill-dir>/scripts/build_canvas.py rows.json <root>/project` to write `canvas.json` with the row layout, title notes and verdict stickies. Done when the script reports every artboard listed and every link resolved.
 
-10. **Publish and report.** Publish `canvas.json` with `Main.dc.html` first, then every other artboard in one call. Before the first publish to an existing canvas, and after any refusal, the publishing session itself does one Artifact read with only `url`. A list, a path/paths read, or a subagent's read does not count. Every publish passes `file_path`. Lint, then render every new or changed board once from a path inside the checkout and look at it before publishing; say which boards you looked at. Before a fan-out of more than about 20 boards, send the pilot renders next to the reference the user chose and wait for an OK. A page made for people other than the owner is opened once in its published form. Report the link, pages, artboard count, anything left undrawn, and that the canvas stays private until the user shares it.
+10. **Publish and report.** Publish `canvas.json` with `Main.dc.html` first, then every other artboard in one call. Before the first publish to an existing canvas, and after any refusal, the publishing session itself does one Artifact read with only `url`. A list, a path/paths read, or a subagent's read does not count. Every publish passes `file_path`. Lint, then render every new or changed board once from a path inside the checkout and look at it before publishing; say which boards you looked at. Before a fan-out of more than about 20 boards, send the pilot renders next to the reference the user chose and wait for an OK. A page made for people other than the owner is opened once in its published form. In the turn of the first publish, register the canvas the way the repository's `update-app-map` skill says under "Design canvases" (when it has one), and commit the sources. Report the link, pages, artboard count, anything left undrawn, and that the canvas stays private until the user shares it.
 
 ## Revising
 
 Follow the type's revising rules. Edit only the artboards the request names, re-run the lint on them, and rebuild `canvas.json` only when artboards, notes, pages or sizes change; `build_canvas.py --existing <root>/project/canvas.json` keeps the index's other keys.
+
+## Options for one existing screen
+
+For two or more redesign options of one shipped screen, on a new canvas or a page of an existing one:
+
+1. Copy the screen as shipped into `<root>/project/` (from the App Map mirror, or draw it as in steps 2 and 5).
+2. `python3 <skill-dir>/scripts/add_option_page.py <root> --page <id> --now <Screen>.dc.html --options A,B,C --url <canvas url>` adds a Now row and one row per option, each starting as a copy of the Now board, edits `canvas.json` by key in its own formatting and records the round in `<root>/options.json`. More boards for one option are named `<Screen>-Option<X>-<State>.dc.html`.
+3. Draw the options, lint, run `python3 <skill-dir>/scripts/check_overflow.py <files>` and render them as in step 10; publish with the arguments the script printed.
+4. When the user picks one: `python3 <skill-dir>/scripts/pick_option.py <root> --page <id> --keep B` moves the other options' boards to `<root>/unpicked/`, removes them and their notes from `canvas.json`, marks the pick and prints the publish arguments with the removed boards as `null`. Fix any link it warns about, publish, update the registration status, and commit.
 
 ## Row file and layout
 

@@ -33,17 +33,17 @@ The [App Map](<canvas url>) shows what ships on `main`: one `.dc.html` board per
    - Render: `python3 tools/render.py <board> <out.png> --height <height>`, then `python3 tools/compare.py <out.png> <snapshot> <cmp.png>` and look at it.
    - `python3 tools/lint.py <scratch>/app-map/project` and `python3 tools/check_layout.py <scratch>/app-map/project` must both report 0 errors.
 7. **Publish only what changed.** Use the Artifact tool:
-   - First read the canvas plainly in the session that publishes: action `read` with only `url`. The tool refuses the publish until then; step 2's `path` and `paths` reads do not count, and neither does a read done by a subagent.
+   - Before the first publish to an existing canvas, and after any refusal, the publishing session itself does one Artifact read with only `url`. A list, a path/paths read (step 2's included), or a subagent's read does not count; the tool refuses the publish until then.
    - `url` = the canvas, `root` = `<scratch>/app-map`.
-   - `file_path` = one changed file's absolute path; `files` = the others, keyed `project/<File>`.
+   - Every publish passes `file_path` = one changed file's absolute path; `files` = the others, keyed `project/<File>`.
    - Every published path starts with `project/`. A path without it lands outside the map.
    - Include `project/canvas.json` only when the layout or any note text changed, read again right before the call.
    - A new or changed image is a new asset upload (`asset: true`): put its `/_blob/` url in the boards and in `kit/assets.json`.
-   - If refused because someone published meanwhile: re-read the files it names, redo your edits on them, and publish again.
-8. **Mirror and record.** Copy the published files into `project/`. In `tools/boards.json`, for each rebuilt or checked board, set `sources`, `snapshot`, `snapshots`, `height` and `syncedAt`, the `main` commit you rebuilt from. Once the shared-UI and "no board lists" items are handled, set `scannedThrough` to that commit. Commit as `docs(designs): sync App Map with <change>` after the code commit, so `syncedAt` can name it. Commit only when authorized; otherwise leave the changes uncommitted and say so.
+   - If refused because someone published meanwhile: do one read with only `url`, then re-read the files it names, redo your edits on them, and publish again.
+8. **Mirror and record.** Copy the published files into `project/`. In `tools/boards.json`, for each rebuilt or checked board, set `sources`, `snapshot`, `snapshots`, `height` and `syncedAt`, the `main` commit you rebuilt from. Once the shared-UI and "no board lists" items are handled, set `scannedThrough` to that commit. Commit as `docs(designs): sync App Map with <change>` after the code commit, so `syncedAt` can name it. Commit the mirror yourself.
 
 **Without the Artifact tool** (another agent host): you cannot read or publish the live canvas.
-- Do steps 1 and 3–6 on the repo copy, then commit it when authorized.
+- Do steps 1 and 3–6 on the repo copy, then commit it.
 - For every changed file, including `project/canvas.json` and `project/Main.dc.html`, add `{"file": "project/<File>", "builtFrom": "<main commit>"}` to `publishPending`. Leave `syncedAt` unchanged.
 - Say "App Map publish pending" in the handoff.
 

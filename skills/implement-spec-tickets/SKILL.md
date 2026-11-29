@@ -15,8 +15,9 @@ the `workflow-authoring` skill before the first launch. [references/lessons.md](
 
 ## Run state
 
-`RUN` is a folder that survives reboots and compaction: a gitignored folder inside the worktree (for example
-`<worktree>/claude-tmp/<run-name>`), never a session scratchpad. Its layout, `state.json` and `ticket.md` are in
+`RUN` is a folder that survives reboots, compaction and worktree removal: `~/Dev/Reports/<repo>/<YYYY-MM-DD>-<run-name>/`, never a
+session scratchpad, `/tmp` or a folder inside the worktree. Put bulk output (DerivedData, montages, renders, traces) in
+`~/Dev/tmp/<repo>/<run-name>/`, which expires after 7 days, and cite it from no tracked file. Its layout, `state.json` and `ticket.md` are in
 [references/run-files.md](references/run-files.md). `state.json` is the **source of truth**:
 
 - Before any status claim, and after any compaction or restart, re-read it with `decisions.md`, `for-user.md` and the tracker's human-only

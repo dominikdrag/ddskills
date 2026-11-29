@@ -11,7 +11,7 @@ Each row is an isolated **lane**: the shipped app plus that one feature, so a re
 
 The canvas is the deliverable. Draw artboards directly in the Design type's `.dc.html` format; intermediate HTML mockups only double the work.
 
-Resolve this skill's installed directory as `<skill-dir>` for the helper commands. Work in one folder, `<root>`, in the scratchpad or an ignored directory: `<root>/_guide/` holds `tokens.md`, `contract.md`, the skeletons and copies of the type's reference pages for agents; `<root>/project/` holds the artboards and `canvas.json`, the only files published; `<root>/rows.json` collects the rows.
+Resolve this skill's installed directory as `<skill-dir>` for the helper commands. Work in one folder, `<root>`, that outlives the session: the canvas source belongs in the app repository (for example `ai-docs/designs/<YYYY-MM-DD>-<topic>/`), never a scratchpad, `/tmp` or `~/Dev/tmp`; leave the regenerable `_guide/` copies uncommitted: `<root>/_guide/` holds `tokens.md`, `contract.md`, the skeletons and copies of the type's reference pages for agents; `<root>/project/` holds the artboards and `canvas.json`, the only files published; `<root>/rows.json` collects the rows.
 
 ## Steps
 

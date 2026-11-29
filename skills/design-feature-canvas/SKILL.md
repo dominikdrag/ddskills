@@ -33,7 +33,7 @@ Resolve this skill's installed directory as `<skill-dir>` for the helper command
 
 9. **Write the overview and the index.** Write `Main.dc.html` at 1280 px wide: the canvas purpose (proposals, not an approved plan), one card per page with a link per feature to its first artboard and its size or score, the shared rules, and the "not designed on purpose" list. Then run `python3 <skill-dir>/scripts/build_canvas.py rows.json <root>/project` to write `canvas.json` with the row layout, title notes and verdict stickies. Done when the script reports every artboard listed and every link resolved.
 
-10. **Publish and report.** Publish `canvas.json` with `Main.dc.html` first, then every other artboard in one call. The lint is the check: render or read the canvas back only when the user asks. Report the link, pages, artboard count, anything left undrawn, and that the canvas stays private until the user shares it.
+10. **Publish and report.** Publish `canvas.json` with `Main.dc.html` first, then every other artboard in one call. Lint, then render every new or changed board once from a path inside the checkout and look at it before publishing; say which boards you looked at. Before a fan-out of more than about 20 boards, send the pilot renders next to the reference the user chose and wait for an OK. A page made for people other than the owner is opened once in its published form. Report the link, pages, artboard count, anything left undrawn, and that the canvas stays private until the user shares it.
 
 ## Revising
 

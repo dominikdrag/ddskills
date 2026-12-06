@@ -6,17 +6,18 @@ workflow agents write only inside their ticket folder.
 ```
 RUN/
   project.md               repository commands and rules for agents (main loop, once)
-  decisions.md             answers, stop-and-ask list, review settings, user overrides (main loop, append as answers arrive)
+  decisions.md             run-wide answers, stop-and-ask list, review settings, user overrides (main loop, append as answers arrive)
   reviewer.env             REVIEW_MODEL=…, REVIEW_EFFORT=…, REVIEW_CWD=<worktree> (main loop, once)
   state.json               source of truth for progress (main loop, after every launch and commit)
   for-user.md              non-blocking questions and notes queued for the next progress message (main loop)
-  decision-log.md          every decision agents and the main loop made without the user (pause: never; append only)
+  decision-log.md          every decision agents and the main loop made without the user (pause: never; append only, never edited)
   review-negotiation.md    copied from the skill (setup), never from an earlier run
-  bin/                     copied from the skill's scripts/ (setup), never from an earlier run
+  bin/                     copied from the skill's scripts/ (setup), never from an earlier run; a frozen copy
   .watchdog.pid            the live watchdog's pid (watchdog.sh; resume.sh stops a stale one)
   baseline/                baseline evidence
   <ticket>/
     ticket.md              the ticket as agents see it (main loop, before launch)
+    answers.md             answers and diagnoses that settle only this ticket (main loop; every stage reads it)
     implement.json  verify.json  verify-fix.json  copy.json  user-fix.json
     gate.json  gate-fix.json  gate-2.json     one result per stage, never overwritten by a later stage (agents)
     rounds/rN.json         negotiator result per review round (agents)
@@ -79,10 +80,21 @@ One section per decision, appended by whoever decided (a workflow agent or the m
 - Reversible: yes, one view change.
 ```
 
-The hand-back shows the whole log.
+The hand-back shows the whole log. Agents append with `cat >>` in this format and never read the log to learn it. A stage that needs its
+ticket's earlier decisions lists them with `grep -n '^## <ticket> ' RUN/decision-log.md` and reads only those sections. Nobody edits an
+entry in place: a changed decision gets a new section naming the one it replaces.
 
 Gate results (`gate.json`, `gate-fix.json`, `gate-2.json`) carry `snapshot_after`, the tree the gate passed on; `user-fix.json` carries
-the tree after the user's decided fixes, which later gate fixes count as reviewed.
+the tree after the user's decided fixes, which later gate fixes count as reviewed. `implement.json` carries `snapshot_tree`, the tree
+of implement's last snapshot render; verify skips its own render when the tree is still the same.
+
+## answers.md and decisions.md
+
+An answer or diagnosis that settles only one ticket's own items goes to `RUN/<ticket>/answers.md`: review answers by item id, a
+failed stage's diagnosis, a change to the ticket's test baseline. Every stage of that ticket reads it, and user-fix applies it. An answer
+that also binds other tickets (an accepted risk, "do not change X", a follow-up, a scope or order rule, a setting) goes to `decisions.md`
+as one line that names the ticket and points to its `answers.md`. Every stage of every ticket reads `decisions.md`, so keeping
+one-ticket answers out of it keeps each stage's context small.
 
 ## ticket.md
 
@@ -91,9 +103,13 @@ Written before each launch. It holds:
 - the tracker title and body, with the acceptance criteria as a numbered list;
 - the boards, specs and documents to follow, by absolute path;
 - **Review context**: the documents the reviewer should read (domain glossary, the decision records involved, the feature document);
-- notes: the answers from `decisions.md` that apply, and the stop-and-ask areas this ticket touches.
+- notes: the answers from `decisions.md` that apply, and the stop-and-ask areas this ticket touches. This ticket's own answers live in
+  `answers.md` next to it.
 
 ## Why files, not prompts
 
 Workflow prompts are frozen in `ticket-workflow.js` and carry only paths. Rules that change mid-run (answers, overrides, settings) live in
-`decisions.md`, so an answer reaches the next stage without editing a prompt.
+`decisions.md` and `<ticket>/answers.md`, so an answer reaches the next stage without editing a prompt.
+
+`RUN/bin` is frozen the same way: it is the skill's `scripts/` as it was at setup. A skill update reaches only runs set up after it; a
+running run keeps its copy unless the main loop deliberately updates it (section "Run state" in SKILL.md).

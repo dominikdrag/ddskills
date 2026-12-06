@@ -101,7 +101,7 @@ const IMPL = {
   type: 'object',
   properties: {
     status: { type: 'string', enum: ['done', 'blocked'] }, changed_paths: STRS, checks: arr(CHECK),
-    acceptance: arr(ACCEPT), questions: arr(QUESTION), follow_ups: arr(FOLLOWUP), notes: STR,
+    acceptance: arr(ACCEPT), questions: arr(QUESTION), follow_ups: arr(FOLLOWUP), snapshot_tree: STR, notes: STR,
   },
   required: ['status', 'changed_paths', 'checks', 'acceptance', 'questions'],
 }
@@ -167,7 +167,7 @@ const GATE = {
 // ---------- prompts (frozen: changeable rules live in RUN files, not here) ----------
 const ASK = `Stop-and-ask: when the work needs a product, privacy, data-format or notification decision that decisions.md and ticket.md leave open, or touches an area decisions.md lists under stop-and-ask, return status "blocked" with the question (blocking: true) and your recommended answer; the main session asks the user. In a review round, follow review-negotiation.md instead: such a finding becomes an open item for the user and the round continues.`
 
-const DECIDE = `Decide, don't stop (run profile pause: never): never stop for a product, design, UX, copy or review question, including areas decisions.md lists under stop-and-ask. Decide it yourself: the best user experience first, then maintainability, then performance; when the options are close, keep stored data and scheduled behaviour unchanged. Append each decision to ${RUN}/decision-log.md as its own section, "## ${A.ticket} <stage>: <short title>", with the lines Context, Choice, Alternatives (each with why not), Files, and Reversible (yes or no, and how), then go on. Only a hard stop pauses the ticket: a step that would push, merge or write to an external service or shared system (tracker, remote, store, backend; local build caches and the run's simulator don't count), lose stored user data, change what data leaves the device or who can see it, or make a paid call. For a hard stop return status "blocked" with the question (blocking: true, hard_stop: true) and your recommendation. In a review round, follow the pause: never rules in review-negotiation.md.`
+const DECIDE = `Decide, don't stop (run profile pause: never): never stop for a product, design, UX, copy or review question, including areas decisions.md lists under stop-and-ask. Decide it yourself: the best user experience first, then maintainability, then performance; when the options are close, keep stored data and scheduled behaviour unchanged. Append each decision to ${RUN}/decision-log.md as its own section, "## ${A.ticket} <stage>: <short title>", with the lines Context, Choice, Alternatives (each with why not), Files, and Reversible (yes or no, and how), then go on. Append with \`cat >>\` in this format; never read decision-log.md to learn its format. To see this ticket's earlier decisions, list them with \`grep -n '^## ${A.ticket} ' ${RUN}/decision-log.md\` and read only those sections; do not read other tickets' entries. Never edit an existing entry: a changed decision gets a new section naming the one it replaces. Only a hard stop pauses the ticket: a step that would push, merge or write to an external service or shared system (tracker, remote, store, backend; local build caches and the run's simulator don't count), lose stored user data, change what data leaves the device or who can see it, or make a paid call. For a hard stop return status "blocked" with the question (blocking: true, hard_stop: true) and your recommendation. In a review round, follow the pause: never rules in review-negotiation.md.`
 
 const SIM = A.simLabel
   ? `Simulator: before the first simulator command of this stage, run \`${BIN}/sim_claim.sh --label ${A.simLabel}\` (it re-claims the run's simulator by label, with the run's model and OS, and refreshes its expiry) and use the UDID it prints. Never use a UDID from project.md, an earlier stage or memory.\n`
@@ -179,11 +179,14 @@ Read first:
 - ${RUN}/project.md: this repository's commands, simulator, build cache, montage method and architecture rules.
 - ${RUN}/decisions.md: settled answers, the stop-and-ask list and the review settings for this run; it wins over older text anywhere else.
 - ${T}/ticket.md: the ticket, its acceptance criteria, boards, review context and notes.
+- ${T}/answers.md, when it exists: the user's answers and the main session's diagnoses for this ticket only.
 Work in the worktree ${WT}.
 
 Ownership: the main session owns commits, the git index and the issue tracker. This replaces any rule in CLAUDE.md or AGENTS.md about committing your own work: in this stage you change working-tree files only, use read-only git commands (status, diff, log, show, ls-files, rev-parse), and leave the index empty. Before you return, confirm that \`git rev-parse HEAD\` is still ${A.base} and \`git diff --cached\` is empty; report it in notes if not.
 
-Long commands (builds, test runs, snapshot runs, reviewer calls) run in the background, each in its own Bash call: start with \`${BIN}/bg.sh ${T}/logs/<name> -- <command> [args]\`, then poll with \`${BIN}/wait.sh ${T}/logs/<name>\` (it waits up to 100 seconds) until it prints DONE. DIED means the job ended without an exit code: read its log and start it again. If bg.sh says the job is still running, poll it instead of starting another.
+Long commands (builds, test runs, snapshot runs, reviewer calls) run in the background, each in its own Bash call: start with \`${BIN}/bg.sh ${T}/logs/<name> -- <command> [args]\`, then wait with \`${BIN}/wait.sh ${T}/logs/<name> 540\` in a Bash call with timeout 600000. wait.sh returns within 5 seconds of the job ending, so never put \`sleep\` before it or in the same call as bg.sh, and never loop wait.sh inside one call. On RUNNING, call it again. DIED means the job ended without an exit code: read its log and start it again. If bg.sh says the job is still running, wait on it instead of starting another.
+
+Heavy checks: only the gate and gate-fix stages run the full test suite. Every other stage runs the focused test schemes project.md names for the modules it changed. When it changed a signature that other modules call, it also runs the project's build-only command for the full suite (it compiles every test target without running tests), if project.md names one. Never run a snapshot render while another build, test run or render is running, and run the stop-app step project.md names before each render: renders under load or with the app still running fail with false drift.
 
 ${NEVER ? DECIDE : ASK}
 
@@ -196,6 +199,8 @@ Before you return, write your result object as JSON to ${file}.`
 
 const LINT = `Lint compares with the base: run the same lint command on an export of ${A.base} (\`git archive ${A.base} | tar -x -C <empty temporary folder outside the worktree>\`) and fail only on violations that are new or grown in this tree; a violation the base already has is not a failure. Record that comparison as the lint check (exit 0 when nothing is new or grown) with both raw log paths.`
 
+const SNAP = `Snapshots: the snapshot compare runs once per ticket, in the gate. Before the gate, render snapshots only to record: when your change alters what a screen draws, record the affected snapshots once with the project's record command (project.md) and open every changed image against the boards ticket.md names. When your change draws nothing differently, run no render. If project.md names a filtered compare, you may run that instead of these renders.`
+
 const DIFF = `the change since ${A.base}: \`git diff ${A.base}\` plus the untracked files from \`git ls-files --others --exclude-standard\``
 
 const implPrompt = () => `${common('implement', `${T}/implement.json`)}
@@ -205,13 +210,14 @@ Build the ticket end to end at every layer it needs, following project.md's arch
 - Test each new behaviour once, at the seam that observes it.
 - Give every new user-facing string all the languages the project ships, and update the feature document when behaviour changes.
 - Run the focused checks project.md names for what you touched until they pass.
+- ${SNAP} Make your last record or compare the last step that changes files (format and lint first). Right after it, take \`${BIN}/snapshot.sh\` and report its id as snapshot_tree, but only when that render passed with no drift outside the folders you recorded. Leave snapshot_tree out when you ran no render, the render failed, or you edited files after it; verify then renders once.
 Return "done" with the changed paths, your checks, one acceptance row per criterion in ticket.md (met only with proof) and any questions. Mark a question blocking only when the ticket cannot be finished without its answer.`
 
 const verifyPrompt = () => `${common('verify', `${T}/verify.json`)}
 
 Check the implement stage's work with fresh eyes: its claims count only with proof. Read ${T}/implement.json and ${DIFF}.
 1. Regenerate the project when files were added or removed (project.md says how).
-2. Run the focused test schemes for the changed code and a snapshot compare for affected screens. Open every changed snapshot image and compare it with the boards ticket.md names.
+2. Run the focused test schemes for the changed code. Snapshots: when ${T}/implement.json has a snapshot_tree and \`${BIN}/snapshot.sh\` prints that same id now, run no render: open the changed snapshot images in the diff against the boards instead. Otherwise ${SNAP} Apply it to the ticket's whole change, rendering at most once.
 3. Run the string-catalog, localization, format and lint checks project.md lists.
 4. Fill one acceptance row per criterion in ticket.md with proof (test name, snapshot path or file:line); met is false unless proven.${A.ui ? `
 5. Make a montage of the changed screens as project.md describes and list its path under montage. List behaviour only a real device can prove under device_only.` : ''}
@@ -219,7 +225,7 @@ Return "pass" only when every check passed and every criterion is met; otherwise
 
 const verifyFixPrompt = () => `${common('verify-fix', `${T}/verify-fix.json`)}
 
-Read the latest verification result: ${T}/verify-fix.json if an earlier attempt left one, otherwise ${T}/verify.json. Fix the root cause of every failed check and unmet criterion, re-run those checks, and re-fill every acceptance row with proof. Carry over the passing checks, montage and device_only from verify.json so ${T}/verify-fix.json is a complete record. Return "pass" only when every check passes and every criterion is met.`
+Read the latest verification result: ${T}/verify-fix.json if an earlier attempt left one, otherwise ${T}/verify.json. Fix the root cause of every failed check and unmet criterion, re-run those checks, and re-fill every acceptance row with proof. Carry over the passing checks, montage and device_only from verify.json so ${T}/verify-fix.json is a complete record. ${SNAP} Return "pass" only when every check passes and every criterion is met.`
 
 const copyPrompt = () => `${common('copy-check', `${T}/copy.json`)}
 
@@ -232,7 +238,7 @@ Inputs: base ${A.base}; reviewer files in ${T}/reviewer/; ${n === 1 ? `the lates
 
 const userFixPrompt = () => `${common('user-fix', `${T}/user-fix.json`)}
 
-The review limit was reached and the user has answered. Read the last round in ${T}/rounds/, ${T}/gate-fix.json when it exists (its G-numbered fixes), and the section "${A.ticket} review answers" in ${RUN}/decisions.md, which answers each open item and unreviewed fix by its id. Apply exactly what the user decided, each fix with a test where behaviour changes, and run the affected checks. An answer that adds behaviour the acceptance criteria don't ask for goes under follow_ups instead (unless the answer says to do it in this ticket). Then take a snapshot with \`${BIN}/snapshot.sh\` and report its id as snapshot_after: the user decided these fixes, so the gate counts that tree as reviewed. Return "done" with the fixes, the snapshot and the checks.`
+The review limit was reached and the user has answered. Read the last round in ${T}/rounds/, ${T}/gate-fix.json when it exists (its G-numbered fixes), and ${T}/answers.md, which answers each open item and unreviewed fix by its id. Apply exactly what the user decided, each fix with a test where behaviour changes, and run the affected checks. ${SNAP} An answer that adds behaviour the acceptance criteria don't ask for goes under follow_ups instead (unless the answer says to do it in this ticket). Then take a snapshot with \`${BIN}/snapshot.sh\` and report its id as snapshot_after: the user decided these fixes, so the gate counts that tree as reviewed. Return "done" with the fixes, the snapshot and the checks.`
 
 const gatePrompt = (name) => `${common(name, `${T}/${name}.json`)}
 
@@ -240,7 +246,7 @@ Take a snapshot with \`${BIN}/snapshot.sh\` first. Run the full gate project.md 
 
 const gateFixPrompt = () => `${common('gate-fix', `${T}/gate-fix.json`)}
 
-Read ${T}/gate.json (and ${T}/gate-fix.json if an earlier attempt left one). Fix the root cause of each real failure (a flake that passed alone is not one) and list each fix under fixes as "G1: <summary> (<paths>)", numbering on from any earlier attempt. Under production_changes, list every non-test source file that differs between the last reviewed tree and a fresh \`${BIN}/snapshot.sh\` taken after your fixes (\`git diff --name-only <reviewed id> <fresh id>\`), which includes changes by earlier gate-fix attempts; an empty list when there are none. The last reviewed tree is the snapshot_after of ${T}/user-fix.json when it exists (the user decided those fixes; never send them back to review), otherwise the snapshot_after of the newest file in ${T}/rounds/. Then run the whole gate again as project.md configures it (check-only format and lint, each check listed once with its final result). ${LINT} Report baseline_tests from ${RUN}/state.json, and report a snapshot taken after the gate as snapshot_after. Return "pass" only when the whole gate passed.`
+Read ${T}/gate.json (and ${T}/gate-fix.json if an earlier attempt left one). Fix the root cause of each real failure (a flake that passed alone is not one) and list each fix under fixes as "G1: <summary> (<paths>)", numbering on from any earlier attempt. When you re-record snapshots, open each changed image against the boards ticket.md names and list each one in notes. Under production_changes, list every non-test source file that differs between the last reviewed tree and a fresh \`${BIN}/snapshot.sh\` taken after your fixes (\`git diff --name-only <reviewed id> <fresh id>\`), which includes changes by earlier gate-fix attempts; an empty list when there are none. The last reviewed tree is the snapshot_after of ${T}/user-fix.json when it exists (the user decided those fixes; never send them back to review), otherwise the snapshot_after of the newest file in ${T}/rounds/. Then run the whole gate again as project.md configures it (check-only format and lint, each check listed once with its final result). ${LINT} Report baseline_tests from ${RUN}/state.json, and report a snapshot taken after the gate as snapshot_after. Return "pass" only when the whole gate passed.`
 
 // ---------- stage runner ----------
 let agentsUsed = 0

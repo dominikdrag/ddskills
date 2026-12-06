@@ -25,8 +25,8 @@ session scratchpad, `/tmp` or a folder inside the worktree. Put bulk output (Der
   tickets.
 - Change it only through `RUN/bin/state.py get|set <ticket|run> key=value…`, which checks keys and types against run-files.md and
   writes atomically; never edit it inline.
-- Before proposing a proof, or asking the user to do a manual step, search `decisions.md` for it. A route recorded as failed or dropped
-  stays dropped unless the user reopens it.
+- Before proposing a proof, or asking the user to do a manual step, search `decisions.md` and the ticket's `answers.md` for it. A route
+  recorded as failed or dropped stays dropped unless the user reopens it.
 - After a restart (new session, reboot, a main loop that lost its place), run `RUN/bin/resume.sh RUN <worktree>`, then relaunch with the
   args it prints. It records as committed a running ticket whose closing commit is already on the branch (finish its tracker update and
   progress note rather than launching it again), re-claims the simulator, stops a stale watchdog, prints the Workflow args for the running
@@ -37,6 +37,8 @@ session scratchpad, `/tmp` or a folder inside the worktree. Put bulk output (Der
 - Copy run files (`bin/`, the references) from the skill, never from an earlier run; port an earlier run's fix to the skill first.
 - Read Workflow stage results with `RUN/bin/wf_results.py <workflow-run-id>` (`--phase`, `--key`, `--json`), not inline parsers of
   `journal.jsonl`. A Workflow output file is `{summary, agentCount, logs, result}`; the compact result is under `result`.
+- Measure a run with `python3 RUN/bin/measure_run.py RUN [ticket…] [--json out]` (time, renders, builds, sleeps and tokens per stage);
+  compare tickets before and after a rule change.
 
 ## 1. Pin the run
 
@@ -49,9 +51,10 @@ spec names. Write:
 - `RUN/project.md`: the exact commands for generation, focused tests, the full suite, the build-cache path, format and lint, the absolute
   folder of the design boards, and the montage command (`python3 RUN/bin/montage.py <out.png> <png>…`, unless the project has its own), plus
   the architecture rules agents follow. Write it fresh from the repository's current rules, never copied from an earlier run. When the
-  project has them, add snapshot record/compare, string and localization checks, and the simulator: "run `RUN/bin/sim_claim.sh` and use
-  the UDID it prints; the last one seen is `RUN/bin/state.py get run udid`". Never write a literal UDID in `project.md` or a run-local
-  script. Agents read this file, not the repository's rule files.
+  project has them, add a build-only command for the full suite (compiles every test target, runs none), snapshot record and compare
+  (and a filtered compare), the stop-app step to run before any snapshot render, string and localization checks, and the simulator:
+  "run `RUN/bin/sim_claim.sh` and use the UDID it prints; the last one seen is `RUN/bin/state.py get run udid`". Never write a literal
+  UDID in `project.md` or a run-local script. Agents read this file, not the repository's rule files.
 - `RUN/decisions.md`: settled answers, the stop-and-ask list (areas where agents return a question instead of choosing), the review settings
   (round limit, auto-fix scope) and any explicit user override of the repository's review budget.
 - `RUN/reviewer.env`: `REVIEW_MODEL`, `REVIEW_EFFORT` and `REVIEW_CWD` (the worktree).
@@ -71,7 +74,8 @@ the transcript. The first is ONE question on the **run profile**, with this prof
   first, then maintainability, then performance; when options are close, keep stored data and scheduled behaviour unchanged) and log every
   decision in `RUN/decision-log.md`, which the hand-back shows whole. The alternative is `pause: ask`: such questions pause the ticket.
 - review depth by ticket class: screen-only tickets `maxRounds` 2 at `reviewEffort` medium; data, logic and server tickets 3 at high;
-- the verify stage runs focused tests, and the gate runs the full suite once per ticket;
+- stages before the gate run focused tests and render snapshots only to record changed screens; the gate runs the full suite and the
+  snapshot compare once per ticket;
 - closely linked tickets may share one workflow and one commit, logged in `decision-log.md`.
 
 In both modes, push, merge, writes to external systems, changes that lose stored data or change privacy, and paid calls wait for the user.
@@ -90,7 +94,8 @@ With `pause: never`, only hard stops (the list above) are asked mid-run; decide 
 ## 3. Set up
 
 1. Copy the skill's `scripts/` to `RUN/bin/` and `references/review-negotiation.md` to `RUN/`, from the skill, never from an earlier run.
-   Create `RUN/decision-log.md` with a one-line header.
+   Create `RUN/decision-log.md` with a one-line header. These copies are frozen for the run: a later skill update reaches only runs set up
+   after it, unless you deliberately copy it into this run between tickets.
 2. Bootstrap the build tooling. When the project tests on a simulator, claim one for the whole run with one label and the pinned model and
    OS, keeping any extra services a ticket needs (such as Health). Record the claim with
    `state.py set run claim='{"label":…,"model":…,"os":…,"services":…}' udid=…`. Every workflow stage then re-claims by that label with
@@ -129,10 +134,15 @@ human-only blocker, recorded as completed once the user confirms it. Human-only 
 | status | You do |
 | --- | --- |
 | `ready` | Commit, update the tracker and `state.json`, append the result's non-blocking questions, `open_p3`, `open_decided` and `unreviewed_fixes` (marked unreviewed) to `for-user.md`, file each `follow_ups` entry as its own ticket after this one, send the progress note, continue. Questions marked `undecided` (an agent would not decide): with `pause: never`, decide them yourself, log them, and fix in a follow-up launch if needed. |
-| `blocked` | With `pause: ask`: ask the user now, recommendation first; write the answer to `decisions.md`; relaunch with `resume` set to the returned value. With `pause: never` only a hard stop returns here: ask the user about it the same way. |
-| `needs-user` | Only with `pause: ask`: the review limit was reached. Show every `open` item and every `unreviewed_fixes` entry (review fixes by id; gate fixes as `G1`, `G2` from `gate-fix.json`, with `production_changes`), each with both positions and your recommendation, in plain words. When two or more items touch the same rule, send the change map (`change_maps`) instead of asking item by item. An answer that adds behaviour the acceptance criteria don't ask for (a fix for an older bug included) becomes a follow-up ticket, not part of this one, unless the user says so. Write each answer to `decisions.md` under `## <ticket> review answers`, by id. Relaunch with the returned `resume`. |
-| `failed` | Checks still fail after one fix. Diagnose from the logs in `RUN/<ticket>/logs/`. Write the diagnosis to `decisions.md` under the ticket, then relaunch with the returned `resume`. With `pause: ask`, ask the user when the fix needs a product decision, or after a second `failed` at the same stage. With `pause: never`, decide and log in `decision-log.md` instead: after a second `failed` at the same stage, write a fresh diagnosis and relaunch once more with a narrower fix, or, when that fails too, save its uncommitted work as a patch under `RUN/<ticket>/`, reset the tree to its base, mark it `skipped` and go on with tickets that don't depend on it (none left: hand back); ask only when the fix needs a hard-stop step. When a ticket deliberately removes tests, lower the baseline in `state.json` with a note in `decisions.md`. |
+| `blocked` | With `pause: ask`: ask the user now, recommendation first; write the answer as **Answers** below says; relaunch with `resume` set to the returned value. With `pause: never` only a hard stop returns here: ask the user about it the same way. |
+| `needs-user` | Only with `pause: ask`: the review limit was reached. Show every `open` item and every `unreviewed_fixes` entry (review fixes by id; gate fixes as `G1`, `G2` from `gate-fix.json`, with `production_changes`), each with both positions and your recommendation, in plain words. When two or more items touch the same rule, send the change map (`change_maps`) instead of asking item by item. An answer that adds behaviour the acceptance criteria don't ask for (a fix for an older bug included) becomes a follow-up ticket, not part of this one, unless the user says so. Write each answer by id as **Answers** below says. Relaunch with the returned `resume`. |
+| `failed` | Checks still fail after one fix. Diagnose from the logs in `RUN/<ticket>/logs/`. Write the diagnosis as **Answers** below says, then relaunch with the returned `resume`. With `pause: ask`, ask the user when the fix needs a product decision, or after a second `failed` at the same stage. With `pause: never`, decide and log in `decision-log.md` instead: after a second `failed` at the same stage, write a fresh diagnosis and relaunch once more with a narrower fix, or, when that fails too, save its uncommitted work as a patch under `RUN/<ticket>/`, reset the tree to its base, mark it `skipped` and go on with tickets that don't depend on it (none left: hand back); ask only when the fix needs a hard-stop step. When a ticket deliberately removes tests, lower the baseline in `state.json` with a note in `RUN/<ticket>/answers.md`. |
 | `infra` or `budget` | Relaunch with the returned `resume`. After two `infra` results in a row, find the cause first. |
+
+**Answers**: an answer or diagnosis that settles only this ticket's items goes to `RUN/<ticket>/answers.md`, which every stage of the
+ticket reads. An answer that also binds other tickets (an accepted risk, "do not change X", a follow-up, a scope or order rule, a setting)
+goes to `decisions.md` as one line that names the ticket and points to its `answers.md`. Every stage reads `decisions.md`, so one-ticket
+answers stay out of it.
 
 Whatever the status, file the result's `follow_ups` (and keep its `change_maps`) now: a paused ticket's relaunch does not return them
 again.

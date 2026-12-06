@@ -29,12 +29,16 @@ form at the end.
 
 ## 2. Run the reviewer
 
-A reviewer call takes 5 to 20 minutes (killed after `REVIEW_TIMEOUT_MIN`), so run it in the background, then poll in separate Bash calls:
+A reviewer call takes 5 to 20 minutes (killed after `REVIEW_TIMEOUT_MIN`), so run it in the background. Start it in one Bash call and
+wait in another, with the Bash timeout set to 600000:
 
 ```sh
 RUN/bin/bg.sh T/logs/reviewer-rN -- RUN/bin/reviewer.sh <mode> T/reviewer N
-RUN/bin/wait.sh T/logs/reviewer-rN        # repeat until DONE; DIED means start it again
+RUN/bin/wait.sh T/logs/reviewer-rN 540    # RUNNING: call it again; DIED: start it again
 ```
+
+`wait.sh` returns within 5 seconds of the job ending. Never put `sleep` before it or in the same call as `bg.sh`, and never loop it inside
+one call. The same holds for every other long command.
 
 | When | Mode | Reads → writes |
 | --- | --- | --- |
@@ -83,7 +87,12 @@ New findings in the reply get your judgement too, without another reply this rou
 ## 5. Fix what you agreed
 
 - Apply each agreed fix inside the auto-fix scope at its root cause, with a test that fails without it where behaviour changed.
-- Run only the checks the fixes affect (`project.md`).
+- Run only the focused checks the fixes affect (`project.md`), never the full suite: the gate runs it. When a fix changes a signature
+  other modules call, also run the project's build-only command for the full suite, if `project.md` names one.
+- Snapshots: the snapshot compare runs once per ticket, in the gate. When a fix alters what a screen draws, record the affected snapshots once
+  with the project's record command (`project.md`) and open every changed image against the boards `ticket.md` names. When the fixes draw
+  nothing differently, run no render. A filtered compare, if `project.md` names one, may replace these renders. Before a render, run the
+  stop-app step `project.md` names, and never render while a build, test run or other render is running.
 - A fix that would change a documented invariant, a stop-and-ask area or a product decision becomes an open `needs_user` item instead.
   With `pause: never`, decide it and log it (below), unless it is a hard stop.
 - Finish with `RUN/bin/snapshot.sh` again: that id is `snapshot_after`.
@@ -140,8 +149,10 @@ The run does not stop for product, design, UX, copy or review questions.
   keep stored data and scheduled behaviour unchanged. Record it as `decided` with `decided-fix` (applied in section 5) or `decided-drop`.
 - In the last round, an item the reviewer still maintains stays in `open` with both positions; your position stands and the workflow passes
   it on without pausing.
-- Append every decision to `RUN/decision-log.md`: a `## <ticket> review-rN: <title>` section with Context, Choice, Alternatives (each with
-  why not), Files and Reversible.
+- Append every decision to `RUN/decision-log.md` with `cat >>`: a `## <ticket> review-rN: <title>` section with Context, Choice,
+  Alternatives (each with why not), Files and Reversible. Never read the log to learn this format. To see this ticket's earlier decisions,
+  list them with `grep -n '^## <ticket> ' RUN/decision-log.md` and read only those sections; skip other tickets' entries. Never edit an
+  existing entry: a changed decision gets a new section naming the one it replaces.
 - Hard stops still pause: a change that would lose stored user data, change what data leaves the device or who can see it, write to an
   external service or shared system (tracker, remote, store, backend; local build caches and the run's simulator don't count) or make a
   paid call. Return `blocked` with the question marked `blocking` and `hard_stop`.

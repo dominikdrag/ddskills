@@ -8,12 +8,21 @@ rule in this skill and the evidence for it.
 | A separate verify stage, then a cross-model review | Implementers marked criteria met that a checker then failed: a page that overflowed its footer, archived items counted as missed, a Delete button that did nothing. |
 | A Claude negotiator judges findings and replies once | The reviewer conceded or revised within one exchange every time it was challenged. Process-only findings were mostly noise; "real defects with file:line and a concrete failure" produced crisp ones. |
 | Fixes are re-reviewed in the next round | Fixes introduced regressions that only a review of the corrective diff found. |
-| At most three rounds, then the user decides | Unbounded loops ran for hours; real disagreements needed a product call anyway. |
+| At most three rounds (two for screen-only tickets), then the user decides, or with `pause: never` the negotiator decides and logs | Unbounded loops ran for hours; real disagreements needed a product call anyway. Waiting for that call stalled two overnight runs for 7 and 8.5 hours, after the owner had twice asked for tickets never to stop. |
 | One ticket per workflow launch, chosen by the main loop | An outer chain workflow hid stalls, died with its session and could not resume cleanly. |
 | Implementers run one at a time in one checkout | Parallel workers in one checkout swept each other's files into commits. |
 | The main loop alone commits and updates the tracker | An agent's `git rm --cached` blocked a commit; a message to a running workflow agent produced a duplicate writer. |
 | A dead agent is retried once, never treated as a failed check | A null result counted as a failure spawned fixers for work that had not run. |
 | Only stop-and-ask decisions block a stage | A rule that stopped on any question halted a run after a successful commit. |
+| `pause: never` is a state key, decisions go to `decision-log.md`, and the hand-back shows the log | The decide-don't-stop rule lived in one agent's memory and in run-local script patches, so the next run stopped again; the owner asked to see every decision made for them. |
+| Push, merge, external writes, data loss, privacy changes and paid calls wait for the user in every mode | These are the steps that cannot be taken back or that cost money. |
+| A finding or answer that adds behaviour becomes a follow-up ticket; related items go out as one change map | Review findings and answers widened one ticket to 46 fixes and 71 uncommitted files before the owner stopped it to rethink the reactive decisions. |
+| Run files are copied from the skill, never from an earlier run | A run copied `bin/` from the previous run's folder and carried its local patches forward unreviewed. |
+| `resume.sh` recovers a restart | Restarts were recovered by hand four times: finding the old simulator, editing `state.json` and `project.md`, re-arming the watchdog. |
+| `state.py launch` prints the args with the full base commit id; the workflow rejects anything shorter | A zero-padded short commit id was launched as the base twice. |
+| Stages re-claim the simulator by label, with the recorded model and OS | Claims expired mid-run (12 hours) and the run's simulator was deleted three times; a re-claim without the OS got a different runtime. |
+| `commit_ticket.sh` runs the commit-msg hook before staging | The hook rejected subjects over 72 characters three times, after staging. |
+| `wf_results.py` reads Workflow results | About fourteen inline parsers of `journal.jsonl` were written in one run, and two of them failed. |
 | Questions go to the user in this session, bundled, recommendation first | Questions sent to another session waited about twelve hours; one bundle got approval in one reply. |
 | Prompts are frozen; answers live in `decisions.md` | Editing a prompt re-ran finished stages on resume, because prompts are the resume cache key. |
 | Long commands run through `bg.sh`/`wait.sh`; a watchdog guards the main loop | Waiting on an untracked process, and permission prompts on ad-hoc shell, stalled runs for about four hours each. |

@@ -6,6 +6,8 @@
 #                                      commit with RUN/<ticket>/commit-msg.txt, check HEAD's tree, record sha,
 #                                      status=committed and baseline.tests (the gate's executed count) in state.json.
 # The base comes from state.json; the gated tree is snapshot_after in the newest of gate-2.json, gate-fix.json, gate.json.
+# Before staging, commit runs the repository's commit-msg hook (git hook run, which honours core.hooksPath) on a copy
+# of the message and refuses when it rejects it (a subject over 72 characters, say): fix commit-msg.txt, run again.
 # Exit codes: 0 ok, 2 usage, 3 refused before committing (index left empty), 4 committed but HEAD's tree differs
 # from the staged tree (a hook rewrote files: check, then record by hand), 5 git commit failed, e.g. a hook rejected
 # it (index emptied again: fix the cause and run commit again), other: git's own.
@@ -13,12 +15,26 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 run=$(cd "$here/.." && pwd)
 state="$here/state.py"
-[ $# -eq 2 ] || { sed -n '2,12p' "$0"; exit 2; }
+[ $# -eq 2 ] || { sed -n '2,14p' "$0"; exit 2; }
 ticket=$1; mode=$2; t="$run/$ticket"
 git rev-parse --show-toplevel >/dev/null 2>&1 || { echo "run this from the worktree" >&2; exit 2; }
 cd "$(git rev-parse --show-toplevel)"
 base=$("$state" get "$ticket" base) || exit 3
 refuse() { echo "REFUSED: $*" >&2; exit 3; }
+# The commit-msg hook on a copy of the message (a hook may rewrite the file it gets).
+msg_check() {
+  local copy rc=0 out="" hooks
+  copy=$(mktemp "${TMPDIR:-/tmp}/commit-msg.XXXXXX")
+  cp "$1" "$copy"
+  if git hook -h >/dev/null 2>&1 || [ $? -eq 129 ]; then
+    out=$(git hook run --ignore-missing commit-msg -- "$copy" 2>&1) || rc=$?
+  else
+    hooks=$(git rev-parse --git-path hooks)
+    if [ -x "$hooks/commit-msg" ]; then out=$("$hooks/commit-msg" "$copy" 2>&1) || rc=$?; fi
+  fi
+  rm -f "$copy"
+  [ $rc -eq 0 ] || { printf '%s\n' "$out" >&2; refuse "the commit-msg hook rejects $1 (exit $rc); fix the message, then run commit again"; }
+}
 [ -z "$(git diff --cached --name-only)" ] || refuse "the index is not empty; leave it as you found it and look first"
 
 case "$mode" in
@@ -32,6 +48,7 @@ case "$mode" in
   commit)
     [ -s "$t/paths.nul" ] || refuse "no $t/paths.nul; run 'commit_ticket.sh $ticket paths' and read the list first"
     [ -s "$t/commit-msg.txt" ] || refuse "no $t/commit-msg.txt"
+    msg_check "$t/commit-msg.txt"
     gate=$(ls -t "$t/gate-2.json" "$t/gate-fix.json" "$t/gate.json" 2>/dev/null | head -1 || true)
     [ -n "$gate" ] || refuse "no gate result in $t"
     gated=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("snapshot_after") or "")' "$gate")
@@ -61,5 +78,5 @@ case "$mode" in
     [ -n "$tests" ] && "$state" set run baseline.tests="$tests"
     echo "committed $ticket $sha${tests:+ (baseline.tests=$tests)}"
     ;;
-  *) sed -n '2,12p' "$0"; exit 2 ;;
+  *) sed -n '2,14p' "$0"; exit 2 ;;
 esac

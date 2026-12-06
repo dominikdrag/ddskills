@@ -10,14 +10,17 @@ RUN/
   reviewer.env             REVIEW_MODEL=…, REVIEW_EFFORT=…, REVIEW_CWD=<worktree> (main loop, once)
   state.json               source of truth for progress (main loop, after every launch and commit)
   for-user.md              non-blocking questions and notes queued for the next progress message (main loop)
-  review-negotiation.md    copied from the skill (setup)
-  bin/                     copied from the skill's scripts/ (setup)
+  decision-log.md          every decision agents and the main loop made without the user (pause: never; append only)
+  review-negotiation.md    copied from the skill (setup), never from an earlier run
+  bin/                     copied from the skill's scripts/ (setup), never from an earlier run
+  .watchdog.pid            the live watchdog's pid (watchdog.sh; resume.sh stops a stale one)
   baseline/                baseline evidence
   <ticket>/
     ticket.md              the ticket as agents see it (main loop, before launch)
     implement.json  verify.json  verify-fix.json  copy.json  user-fix.json
     gate.json  gate-fix.json  gate-2.json     one result per stage, never overwritten by a later stage (agents)
     rounds/rN.json         negotiator result per review round (agents)
+    change-map-<rule>.md   one page per rule that two or more open items touch (negotiator)
     reviewer/              thread_id, rN.prompt.md, rN.json, rN.events.jsonl, rN-reply.prompt.md, rN-reply.json (agents)
     logs/                  bg.sh logs and exit files (agents)
     commit-msg.txt         (main loop)
@@ -32,13 +35,16 @@ RUN/
   "spec": "ABC-10",
   "branch": "…",
   "target": "main",
+  "worktree": "/Users/me/Dev/…",
+  "pause": "ask | never",
+  "claim": { "label": "abc-10-run", "model": "iPhone 17", "os": "27.0", "services": "" },
   "udid": "…",
   "baseline": { "tests": 1875, "suite_minutes": 14, "snapshots": 388, "compare_minutes": 6 },
   "order": ["ABC-11", "ABC-12"],
   "human_only": { "ABC-20": "pending | done (confirmed by the user)" },
   "tickets": {
     "ABC-11": {
-      "effort": "high", "ui": false, "copyCheck": false, "fullSnapshots": false,
+      "effort": "high", "ui": false, "copyCheck": false, "fullSnapshots": false, "maxRounds": 3, "reviewEffort": "high",
       "status": "pending | running | blocked | needs-user | failed | committed | skipped",
       "base": "<sha>", "sha": "<commit>", "run_id": "wf_…", "resume": null, "roundsDone": 2,
       "accepted": 3, "rejected": 1, "open": [], "questions": []
@@ -49,6 +55,31 @@ RUN/
 
 Change `state.json` only through `bin/state.py`: it accepts exactly the keys above (top-level keys as `run`, nested ones with dots such as
 `baseline.tests`) and writes atomically. A new key belongs here first, then in `state.py`'s key table; the self-test checks they match.
+
+- `pause`: the run profile. `ask` pauses a ticket for product, design and review questions; `never` has agents decide them and log each
+  decision in `decision-log.md`. Push, merge, external writes, changes that lose stored data or change privacy, and paid calls wait for the
+  user in both.
+- `claim`: the simulator claim as made at setup (`services` is empty for slim, `stock`, or simslim categories to keep). `sim_claim.sh`
+  re-claims from it; `udid` is only the last UDID seen, never something to copy into `project.md` or a script.
+- `maxRounds` and `reviewEffort`: the review depth from the run profile (screen-only tickets 2 and `medium`; data, logic and server
+  tickets 3 and `high`).
+- `state.py launch <ticket>` prints the Workflow args from these keys, with `base` as the full commit id of `HEAD` in `worktree`. It
+  clears the previous launch's `run_id`; set the new one as soon as the Workflow starts, so `resume.sh` can name the launch that died.
+
+## decision-log.md
+
+One section per decision, appended by whoever decided (a workflow agent or the main loop):
+
+```md
+## ABC-11 review-r2: empty state keeps the add button
+- Context: the reviewer wanted the button hidden when the list is empty; the spec is silent.
+- Choice: keep it visible.
+- Alternatives: hide it (why not: users then have no way in from the empty state).
+- Files: Sources/List/ListView.swift
+- Reversible: yes, one view change.
+```
+
+The hand-back shows the whole log.
 
 Gate results (`gate.json`, `gate-fix.json`, `gate-2.json`) carry `snapshot_after`, the tree the gate passed on; `user-fix.json` carries
 the tree after the user's decided fixes, which later gate fixes count as reviewed.

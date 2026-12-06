@@ -15,10 +15,16 @@ export const meta = {
 //   ticket        tracker id, also the folder name under RUN
 //   run           RUN folder (project.md, decisions.md, state.json, bin/, review-negotiation.md)
 //   worktree      checkout the agents edit; clean except for this ticket's work
-//   base          commit the ticket starts from (HEAD at launch)
+//   base          full commit id the ticket starts from (HEAD at launch; 40 or 64 hex characters, never short)
 //   effort        'medium' | 'high' for the implement stage
 //   model         Claude model alias for every agent (default 'opus')
-//   maxRounds     review rounds before the user decides (default 3)
+//   maxRounds     review rounds before the user decides (default 3; the run profile gives screen-only tickets 2)
+//   reviewEffort  'medium' | 'high': negotiator effort and the reviewer's REVIEW_EFFORT (default: high, reviewer.env)
+//   pause         'ask' (default): product, design and review questions pause the ticket for the user;
+//                 'never': agents decide them, log each to RUN/decision-log.md and go on; only hard stops pause
+//                 (push, merge, external writes, lost stored data, privacy changes, paid calls)
+//   simLabel      the run's simulator claim label: every stage re-claims by label (RUN/bin/sim_claim.sh) and uses
+//                 the UDID it prints; udid (a fixed UDID) is still read when simLabel is absent
 //   maxAgents     agent budget for this launch (default 10)
 //   ui            true when the ticket changes screens (montage, device-only list)
 //   copyCheck     true when the ticket adds or changes user-facing text
@@ -28,6 +34,9 @@ export const meta = {
 //                 roundsDone (review rounds already completed) defaults to maxRounds when resuming past the review
 // Returns a compact object; full results live in RUN/<ticket>/*.json.
 //   status: 'ready' | 'blocked' | 'needs-user' | 'failed' | 'infra' | 'budget'
+//   With pause 'never' it returns 'blocked' only for a hard stop and never 'needs-user'; items the negotiator settled
+//   come back in open_decided, last-round fixes no reviewer saw in unreviewed_fixes. follow_ups lists additions the
+//   scope guard kept out of this ticket; change_maps the change-map files written for related open items.
 
 const A = args || {}
 for (const k of ['ticket', 'run', 'worktree', 'base', 'effort']) {
@@ -46,9 +55,20 @@ const START = RESUME ? ORDER.indexOf(RESUME.stage) : 0
 if (!Number.isInteger(MAX_ROUNDS) || MAX_ROUNDS < 1) throw new Error('args.maxRounds must be a positive integer')
 if (!Number.isInteger(MAX_AGENTS) || MAX_AGENTS < 1) throw new Error('args.maxAgents must be a positive integer')
 if (START < 0) throw new Error(`unknown resume stage ${RESUME && RESUME.stage}`)
-if (RESUME && RESUME.stage === 'review' && !(Number.isInteger(RESUME.round) && RESUME.round >= 1 && RESUME.round <= MAX_ROUNDS)) {
-  throw new Error(`resume.round must be an integer from 1 to ${MAX_ROUNDS}`)
+const PAUSE = A.pause === undefined ? 'ask' : A.pause
+if (!['ask', 'never'].includes(PAUSE)) throw new Error("args.pause must be 'ask' or 'never'")
+const NEVER = PAUSE === 'never'
+// pause 'never' allows one bounded extra round to re-review last-round P0/P1 fixes
+const LAST_ROUND = MAX_ROUNDS + (NEVER ? 1 : 0)
+if (RESUME && RESUME.stage === 'review' && !(Number.isInteger(RESUME.round) && RESUME.round >= 1 && RESUME.round <= LAST_ROUND)) {
+  throw new Error(`resume.round must be an integer from 1 to ${LAST_ROUND}`)
 }
+if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(String(A.base))) {
+  throw new Error(`args.base must be a full commit id (40 hex characters), got ${JSON.stringify(A.base)}: use \`git rev-parse HEAD\` or RUN/bin/state.py launch`)
+}
+if (A.reviewEffort !== undefined && !['medium', 'high'].includes(A.reviewEffort)) throw new Error("args.reviewEffort must be 'medium' or 'high'")
+const REVIEW_EFFORT = A.reviewEffort || 'high'
+
 const at = (name) => START <= ORDER.indexOf(name)
 
 // ---------- schemas ----------
@@ -64,8 +84,13 @@ const CHECK = {
 const ACCEPT = { type: 'object', properties: { criterion: STR, met: { type: 'boolean' }, proof: STR }, required: ['criterion', 'met', 'proof'] }
 const QUESTION = {
   type: 'object',
-  properties: { question: STR, recommendation: STR, blocking: { type: 'boolean' } },
+  properties: { question: STR, recommendation: STR, blocking: { type: 'boolean' }, hard_stop: { type: 'boolean' } },
   required: ['question', 'recommendation', 'blocking'],
+}
+const FOLLOWUP = {
+  type: 'object',
+  properties: { id: STR, title: STR, rule: STR, why: STR },
+  required: ['title', 'rule', 'why'],
 }
 const FINDING = {
   type: 'object',
@@ -76,7 +101,7 @@ const IMPL = {
   type: 'object',
   properties: {
     status: { type: 'string', enum: ['done', 'blocked'] }, changed_paths: STRS, checks: arr(CHECK),
-    acceptance: arr(ACCEPT), questions: arr(QUESTION), notes: STR,
+    acceptance: arr(ACCEPT), questions: arr(QUESTION), follow_ups: arr(FOLLOWUP), notes: STR,
   },
   required: ['status', 'changed_paths', 'checks', 'acceptance', 'questions'],
 }
@@ -100,9 +125,9 @@ const ROUND = {
       type: 'object',
       properties: {
         id: STR, severity: SEV, title: STR, round_raised: { type: 'integer' },
-        decision: { type: 'string', enum: ['accept', 'reject', 'partial', 'user'] },
+        decision: { type: 'string', enum: ['accept', 'reject', 'partial', 'user', 'follow-up', 'decided'] },
         reviewer: STR,
-        result: { type: 'string', enum: ['agreed-fix', 'agreed-drop', 'open'] },
+        result: { type: 'string', enum: ['agreed-fix', 'agreed-drop', 'open', 'follow-up', 'decided-fix', 'decided-drop'] },
       },
       required: ['id', 'severity', 'title', 'decision', 'result'],
     }),
@@ -114,6 +139,8 @@ const ROUND = {
     }),
     checks: arr(CHECK),
     questions: arr(QUESTION),
+    follow_ups: arr(FOLLOWUP),
+    change_maps: STRS,
     notes: STR,
   },
   required: ['status', 'snapshot_before', 'snapshot_after', 'ledger', 'fixes', 'open', 'checks'],
@@ -123,7 +150,7 @@ const USERFIX = {
   properties: {
     status: { type: 'string', enum: ['done', 'blocked'] },
     fixes: arr({ type: 'object', properties: { summary: STR, test: STR }, required: ['summary'] }),
-    snapshot_after: STR, checks: arr(CHECK), questions: arr(QUESTION), notes: STR,
+    snapshot_after: STR, checks: arr(CHECK), questions: arr(QUESTION), follow_ups: arr(FOLLOWUP), notes: STR,
   },
   required: ['status', 'fixes', 'snapshot_after', 'checks'],
 }
@@ -138,6 +165,14 @@ const GATE = {
 }
 
 // ---------- prompts (frozen: changeable rules live in RUN files, not here) ----------
+const ASK = `Stop-and-ask: when the work needs a product, privacy, data-format or notification decision that decisions.md and ticket.md leave open, or touches an area decisions.md lists under stop-and-ask, return status "blocked" with the question (blocking: true) and your recommended answer; the main session asks the user. In a review round, follow review-negotiation.md instead: such a finding becomes an open item for the user and the round continues.`
+
+const DECIDE = `Decide, don't stop (run profile pause: never): never stop for a product, design, UX, copy or review question, including areas decisions.md lists under stop-and-ask. Decide it yourself: the best user experience first, then maintainability, then performance; when the options are close, keep stored data and scheduled behaviour unchanged. Append each decision to ${RUN}/decision-log.md as its own section, "## ${A.ticket} <stage>: <short title>", with the lines Context, Choice, Alternatives (each with why not), Files, and Reversible (yes or no, and how), then go on. Only a hard stop pauses the ticket: a step that would push, merge or write to an external service or shared system (tracker, remote, store, backend; local build caches and the run's simulator don't count), lose stored user data, change what data leaves the device or who can see it, or make a paid call. For a hard stop return status "blocked" with the question (blocking: true, hard_stop: true) and your recommendation. In a review round, follow the pause: never rules in review-negotiation.md.`
+
+const SIM = A.simLabel
+  ? `Simulator: before the first simulator command of this stage, run \`${BIN}/sim_claim.sh --label ${A.simLabel}\` (it re-claims the run's simulator by label, with the run's model and OS, and refreshes its expiry) and use the UDID it prints. Never use a UDID from project.md, an earlier stage or memory.\n`
+  : A.udid ? `Simulator: ${A.udid}.\n` : ''
+
 const common = (stage, file) => `You run one stage of a multi-ticket implementation run inside a Claude Code workflow. Ticket ${A.ticket}; stage: ${stage}.
 
 Read first:
@@ -150,7 +185,10 @@ Ownership: the main session owns commits, the git index and the issue tracker. T
 
 Long commands (builds, test runs, snapshot runs, reviewer calls) run in the background, each in its own Bash call: start with \`${BIN}/bg.sh ${T}/logs/<name> -- <command> [args]\`, then poll with \`${BIN}/wait.sh ${T}/logs/<name>\` (it waits up to 100 seconds) until it prints DONE. DIED means the job ended without an exit code: read its log and start it again. If bg.sh says the job is still running, poll it instead of starting another.
 
-Stop-and-ask: when the work needs a product, privacy, data-format or notification decision that decisions.md and ticket.md leave open, or touches an area decisions.md lists under stop-and-ask, return status "blocked" with the question (blocking: true) and your recommended answer; the main session asks the user. In a review round, follow review-negotiation.md instead: such a finding becomes an open item for the user and the round continues.
+${NEVER ? DECIDE : ASK}
+
+Scope: build what the acceptance criteria in ticket.md ask, nothing more. Behaviour they don't ask for, including a fix for an older bug you came across, is not done in this ticket: list it under follow_ups with the rule it would change and why; the main session files it as its own ticket.
+${SIM}
 
 Evidence: each check you rely on records its exact command, exit code, executed-test count and raw log path. A run with zero executed tests proves nothing. List under checks only commands that must pass (exit 0); record negative controls (a command you expect to fail, such as proving a test catches a bug) in notes, never under checks.
 
@@ -187,14 +225,14 @@ const copyPrompt = () => `${common('copy-check', `${T}/copy.json`)}
 
 Read-only review of the user-facing text in ${DIFF}: string catalogs and any text in code, in every language the project ships. Report real errors only: grammar or case errors, terms that contradict the project's glossary or term tables, untranslated, truncated or overlong text, broken placeholders. Each finding: id (C1, C2…), severity P1 to P3, file, line, title, the failure and a fix. Change no file other than ${T}/copy.json.`
 
-const roundPrompt = (n) => `${common(`review round ${n} of ${MAX_ROUNDS}`, `${T}/rounds/r${n}.json`)}
+const roundPrompt = (n) => `${common(n > MAX_ROUNDS ? `extra review round ${n} (pause: never: one bounded re-review of last-round P0/P1 fixes; nothing after it)` : `review round ${n} of ${MAX_ROUNDS}`, `${T}/rounds/r${n}.json`)}
 
-You are the negotiator for review round ${n}. Follow ${RUN}/review-negotiation.md exactly: take the opening snapshot, prompt the reviewer through \`${BIN}/reviewer.sh\` (${n === 1 ? 'round 1 opens a new thread' : "this round continues the ticket's thread"}), judge every finding against the code, reply once where you disagree, settle each item with the agreement table, apply the agreed fixes, take the closing snapshot and report.
+You are the negotiator for review round ${n}.${A.reviewEffort ? ` Run every reviewer call with REVIEW_EFFORT=${A.reviewEffort} in its environment (\`REVIEW_EFFORT=${A.reviewEffort} ${BIN}/bg.sh …\`).` : ''} Follow ${RUN}/review-negotiation.md exactly: take the opening snapshot, prompt the reviewer through \`${BIN}/reviewer.sh\` (${n === 1 ? 'round 1 opens a new thread' : "this round continues the ticket's thread"}), judge every finding against the code, reply once where you disagree, settle each item with the agreement table, apply the agreed fixes, take the closing snapshot and report.
 Inputs: base ${A.base}; reviewer files in ${T}/reviewer/; ${n === 1 ? `the latest verification result (${T}/verify-fix.json if it exists, otherwise ${T}/verify.json)${A.copyCheck ? ` and the copy findings in ${T}/copy.json` : ''}` : `every earlier round in ${T}/rounds/ (r1.json to r${n - 1}.json): their ledgers, open items and snapshot_before`}.`
 
 const userFixPrompt = () => `${common('user-fix', `${T}/user-fix.json`)}
 
-The review limit was reached and the user has answered. Read the last round in ${T}/rounds/, ${T}/gate-fix.json when it exists (its G-numbered fixes), and the section "${A.ticket} review answers" in ${RUN}/decisions.md, which answers each open item and unreviewed fix by its id. Apply exactly what the user decided, each fix with a test where behaviour changes, and run the affected checks. Then take a snapshot with \`${BIN}/snapshot.sh\` and report its id as snapshot_after: the user decided these fixes, so the gate counts that tree as reviewed. Return "done" with the fixes, the snapshot and the checks.`
+The review limit was reached and the user has answered. Read the last round in ${T}/rounds/, ${T}/gate-fix.json when it exists (its G-numbered fixes), and the section "${A.ticket} review answers" in ${RUN}/decisions.md, which answers each open item and unreviewed fix by its id. Apply exactly what the user decided, each fix with a test where behaviour changes, and run the affected checks. An answer that adds behaviour the acceptance criteria don't ask for goes under follow_ups instead (unless the answer says to do it in this ticket). Then take a snapshot with \`${BIN}/snapshot.sh\` and report its id as snapshot_after: the user decided these fixes, so the gate counts that tree as reviewed. Return "done" with the fixes, the snapshot and the checks.`
 
 const gatePrompt = (name) => `${common(name, `${T}/${name}.json`)}
 
@@ -231,8 +269,39 @@ const stageResume = (name) => {
 }
 
 const SERIOUS = ['P0', 'P1']
-const blocking = (r) => !!r && (r.status === 'blocked' || ((r.questions || []).some((q) => q.blocking)))
-const nonBlocking = (r) => ((r && r.questions) || []).filter((q) => !q.blocking)
+const asked = (r) => !!r && (r.status === 'blocked' || ((r.questions || []).some((q) => q.blocking)))
+const hardStop = (r) => !!r && (r.questions || []).some((q) => q.blocking && q.hard_stop)
+// pause 'never': only a hard stop pauses the ticket
+const blocking = (r) => (NEVER ? hardStop(r) : asked(r))
+const nonBlocking = (r) => ((r && r.questions) || []).filter((q) => !q.blocking || (NEVER && !q.hard_stop))
+  .map((q) => (q.blocking ? { ...q, blocking: false, undecided: true } : q))
+
+const DECIDE_NOW = `This stage stopped on a question that is not a hard stop, in a pause: never run. Decide it now as the "Decide, don't stop" rule above says, log the decision in ${RUN}/decision-log.md, finish the stage and return its full result; block only for a hard stop.`
+// The status a stage that would not decide falls back to, so the checks after it judge the work.
+const FALLBACK = { implement: 'done', verify: 'fail', 'verify-fix': 'fail', review: 'open', 'user-fix': 'done', gate: 'fail' }
+
+// stage(), plus pause 'never': a stage that stops on a question that is not a hard stop runs once more with the order
+// to decide; if it still stops, its questions go to the main loop (out.questions) as undecided and the stage counts
+// as not passed.
+async function decidedStage(name, prompt, opts) {
+  const r = await stage(name, prompt, opts)
+  if (!NEVER || !asked(r) || hardStop(r)) return r
+  log(`${A.ticket} ${name}: stopped on a question in a pause: never run; asking it to decide`)
+  const again = await stage(name, `${prompt}\n\n${DECIDE_NOW}`, opts)
+  if (!asked(again) || hardStop(again)) return again
+  out.notes.push(`${name}: the agent would not decide; its questions are passed on as undecided`)
+  // hand the questions (marked undecided) to the main loop here, for every stage; the caller then sees none, so
+  // nothing is listed twice
+  out.questions.push(...nonBlocking(again))
+  const kind = opts.kind || name
+  const status = again.status === 'blocked' && FALLBACK[kind] ? FALLBACK[kind] : again.status
+  return { ...again, status, questions: [] }
+}
+
+const collect = (r) => {
+  out.follow_ups.push(...((r && r.follow_ups) || []))
+  out.change_maps.push(...((r && r.change_maps) || []))
+}
 const verified = (v) => v.status === 'pass' && !(v.failures || []).length && (v.acceptance || []).length > 0 &&
   v.acceptance.every((a) => a.met && String(a.proof || '').trim()) && (v.checks || []).every((c) => c.exit_code === 0)
 const gatePassed = (g) => g.status === 'pass' && g.executed_tests > 0 && !(g.failures || []).length &&
@@ -247,7 +316,7 @@ else if (START > ORDER.indexOf('review')) {
   lastRound = done === undefined ? MAX_ROUNDS : done
 }
 
-const out = { ticket: A.ticket, status: 'ready', files: T, questions: [], notes: [], rounds: [] }
+const out = { ticket: A.ticket, status: 'ready', pause: PAUSE, files: T, questions: [], notes: [], rounds: [], follow_ups: [], change_maps: [] }
 const resumeAt = (name) => ({ ...stageResume(name), roundsDone: lastRound })
 const stop = (status, stageName, r, reason, extra = {}) => ({
   ...out, status, stage: stageName, reason, questions: [...out.questions, ...((r && r.questions) || [])],
@@ -256,32 +325,54 @@ const stop = (status, stageName, r, reason, extra = {}) => ({
 const blockedAt = (stageName, r) => stop('blocked', stageName, r, 'needs a decision')
 
 async function reviewRound(n) {
-  const r = await stage(`review-r${n}`, roundPrompt(n), { phase: 'Review', schema: ROUND, effort: 'high' })
+  const r = await decidedStage(`review-r${n}`, roundPrompt(n), { phase: 'Review', schema: ROUND, effort: REVIEW_EFFORT, kind: 'review' })
   out.rounds.push({ round: n, status: r.status, fixes: (r.fixes || []).length, open: (r.open || []).length })
   lastRound = n
   out.questions.push(...nonBlocking(r))
+  collect(r)
   return r
 }
 
-// Runs rounds from..MAX_ROUNDS. Returns a stop object when the ticket must pause, otherwise null.
+// room for one more review round and the gate after it
+const roomForExtraRound = () => agentsUsed + 2 <= MAX_AGENTS
+
+// pause 'never', after the last round: the negotiator's position stands on every open item; the main loop lists
+// them and the unreviewed fixes in for-user.md (marked unreviewed) without pausing.
+function settleWithoutPausing(r) {
+  const open = r.open || []
+  out.open_p3 = open.filter((o) => o.severity === 'P3' && !o.needs_user)
+  out.open_decided = open.filter((o) => !(o.severity === 'P3' && !o.needs_user))
+  out.unreviewed_fixes = (r.fixes || []).map((f) => ({ ...f, unreviewed: true }))
+}
+
+// Runs rounds from..MAX_ROUNDS (with pause 'never', one extra round for last-round P0/P1 fixes while the agent
+// budget lasts). Returns a stop object when the ticket must pause, otherwise null.
 async function reviewLoop(from) {
-  for (let n = from; n <= MAX_ROUNDS; n++) {
+  for (let n = from; n <= LAST_ROUND; n++) {
     const r = await reviewRound(n)
-    if (r.status === 'blocked') return blockedAt(`review-r${n}`, r)
+    if (NEVER ? hardStop(r) : r.status === 'blocked') return blockedAt(`review-r${n}`, r)
     if (r.status === 'clean') return null
-    if (n === MAX_ROUNDS) {
-      const open = r.open || []
-      const unreviewed = r.fixes || []
-      const forUser = open.filter((o) => o.needs_user || o.severity !== 'P3')
-      const seriousFixes = unreviewed.filter((f) => SERIOUS.includes(f.severity))
-      if (forUser.length || seriousFixes.length) {
-        return stop('needs-user', `review-r${n}`, r,
-          forUser.length ? 'items still open after the last review round' : 'a P0/P1 fix from the last round was never re-reviewed',
-          { open, unreviewed_fixes: unreviewed, resume: { stage: 'user-fix', roundsDone: n } })
+    if (n < MAX_ROUNDS) continue
+    const open = r.open || []
+    const unreviewed = r.fixes || []
+    const seriousFixes = unreviewed.filter((f) => SERIOUS.includes(f.severity))
+    if (NEVER) {
+      if (n === MAX_ROUNDS && seriousFixes.length && roomForExtraRound()) {
+        out.notes.push(`extra review round ${n + 1} for last-round P0/P1 fixes`)
+        continue
       }
-      out.open_p3 = open
-      out.unreviewed_fixes = unreviewed
+      settleWithoutPausing(r)
+      return null
     }
+    const forUser = open.filter((o) => o.needs_user || o.severity !== 'P3')
+    if (forUser.length || seriousFixes.length) {
+      return stop('needs-user', `review-r${n}`, r,
+        forUser.length ? 'items still open after the last review round' : 'a P0/P1 fix from the last round was never re-reviewed',
+        { open, unreviewed_fixes: unreviewed, resume: { stage: 'user-fix', roundsDone: n } })
+    }
+    out.open_p3 = open
+    out.unreviewed_fixes = unreviewed
+    return null
   }
   return null
 }
@@ -290,9 +381,10 @@ async function main() {
   // Implement
   if (at('implement')) {
     phase('Implement')
-    const impl = await stage('implement', implPrompt(), { phase: 'Implement', schema: IMPL, effort: A.effort })
+    const impl = await decidedStage('implement', implPrompt(), { phase: 'Implement', schema: IMPL, effort: A.effort })
     if (blocking(impl)) return blockedAt('implement', impl)
     out.questions.push(...nonBlocking(impl))
+    collect(impl)
   }
 
   // Verify (with the copy check beside it)
@@ -301,7 +393,7 @@ async function main() {
     let v = null
     if (at('verify')) {
       const [first, copy] = await parallel([
-        () => stage('verify', verifyPrompt(), { phase: 'Verify', schema: VERIFY, effort: 'high' }),
+        () => decidedStage('verify', verifyPrompt(), { phase: 'Verify', schema: VERIFY, effort: 'high' }),
         () => (A.copyCheck ? stage('copy-check', copyPrompt(), { phase: 'Verify', schema: COPY, effort: 'medium' }) : Promise.resolve({ findings: [] })),
       ])
       if (!first) return stop('infra', 'verify', null, 'verify agent did not return')
@@ -310,7 +402,7 @@ async function main() {
       if (blocking(v)) return blockedAt('verify', v)
     }
     if (!v || !verified(v)) {
-      v = await stage('verify-fix', verifyFixPrompt(), { phase: 'Verify', schema: VERIFY, effort: 'high' })
+      v = await decidedStage('verify-fix', verifyFixPrompt(), { phase: 'Verify', schema: VERIFY, effort: 'high' })
       if (blocking(v)) return blockedAt('verify-fix', v)
       if (!verified(v)) return stop('failed', 'verify-fix', v, 'checks or acceptance criteria still fail after one fix')
     }
@@ -327,22 +419,23 @@ async function main() {
   // User decisions after the review limit
   if (RESUME && RESUME.stage === 'user-fix') {
     phase('Review')
-    const u = await stage('user-fix', userFixPrompt(), { phase: 'Review', schema: USERFIX, effort: 'high' })
+    const u = await decidedStage('user-fix', userFixPrompt(), { phase: 'Review', schema: USERFIX, effort: 'high' })
     if (blocking(u)) return blockedAt('user-fix', u)
     out.user_fixes = (u.fixes || []).length
     out.questions.push(...nonBlocking(u))
+    collect(u)
   }
 
   // Gate
   phase('Gate')
   let g = null
   if (at('gate')) {
-    g = await stage('gate', gatePrompt('gate'), { phase: 'Gate', schema: GATE, effort: 'medium' })
+    g = await decidedStage('gate', gatePrompt('gate'), { phase: 'Gate', schema: GATE, effort: 'medium' })
     if (blocking(g)) return blockedAt('gate', g)
   }
   let gateStage = 'gate'
   if (!g || !gatePassed(g)) {
-    g = await stage('gate-fix', gateFixPrompt(), { phase: 'Gate', schema: GATE, effort: 'high' })
+    g = await decidedStage('gate-fix', gateFixPrompt(), { phase: 'Gate', schema: GATE, effort: 'high', kind: 'gate' })
     gateStage = 'gate-fix'
     if (blocking(g)) return blockedAt('gate-fix', g)
     if (!gatePassed(g)) return stop('failed', 'gate-fix', g, 'gate still fails after one fix (or ran fewer tests than the baseline)')
@@ -351,18 +444,24 @@ async function main() {
     const prod = g.production_changes || []
     if (prod.length) {
       // production code changed since the last review: the ordinary review loop while rounds remain, then the gate again
-      if (lastRound >= MAX_ROUNDS) {
-        const fixes = (g.fixes || []).length ? g.fixes : prod.map((p, i) => `G${i + 1}: changed ${p}`)
+      const fixes = (g.fixes || []).length ? g.fixes : prod.map((p, i) => `G${i + 1}: changed ${p}`)
+      const gateFixes = fixes.map((f) => ({ id: (/^(G\d+)/.exec(f) || [])[1] || '', summary: f }))
+      if (NEVER && (lastRound >= LAST_ROUND || (lastRound >= MAX_ROUNDS && !roomForExtraRound()))) {
+        // no round left: the gated tree stands; the fixes reach the user marked unreviewed
+        out.unreviewed_fixes = [...(out.unreviewed_fixes || []), ...gateFixes.map((f) => ({ ...f, unreviewed: true }))]
+        out.production_changes = prod
+      } else if (!NEVER && lastRound >= MAX_ROUNDS) {
         return stop('needs-user', gateStage, g, 'production code changed during the gate, after the last review round',
-          { unreviewed_fixes: fixes.map((f) => ({ id: (/^(G\d+)/.exec(f) || [])[1] || '', summary: f })), production_changes: prod, resume: { stage: 'user-fix', roundsDone: lastRound } })
+          { unreviewed_fixes: gateFixes, production_changes: prod, resume: { stage: 'user-fix', roundsDone: lastRound } })
+      } else {
+        phase('Review')
+        const paused = await reviewLoop(lastRound + 1)
+        if (paused) return paused
+        phase('Gate')
+        g = await decidedStage('gate-2', gatePrompt('gate-2'), { phase: 'Gate', schema: GATE, effort: 'medium', kind: 'gate' })
+        if (blocking(g)) return blockedAt('gate-2', g)
+        if (!gatePassed(g)) return stop('failed', 'gate-2', g, 'gate fails after the review of the gate fix')
       }
-      phase('Review')
-      const paused = await reviewLoop(lastRound + 1)
-      if (paused) return paused
-      phase('Gate')
-      g = await stage('gate-2', gatePrompt('gate-2'), { phase: 'Gate', schema: GATE, effort: 'medium' })
-      if (blocking(g)) return blockedAt('gate-2', g)
-      if (!gatePassed(g)) return stop('failed', 'gate-2', g, 'gate fails after the review of the gate fix')
     }
   }
   out.gate = { executed_tests: g.executed_tests, baseline_tests: g.baseline_tests, flakes: g.flakes || [] }

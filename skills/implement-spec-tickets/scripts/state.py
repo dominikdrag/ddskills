@@ -5,11 +5,16 @@ Usage:
   state.py [--state FILE] show
   state.py [--state FILE] get <ticket|run> [key]
   state.py [--state FILE] set <ticket|run> key=value [key=value ...] [--add]
+  state.py [--state FILE] launch <ticket> [--resume '<json>' | --resume stored] [--dry-run]
 
 <ticket> is a ticket id under "tickets"; "run" means the top-level keys. Nested keys use dots
 (baseline.tests=1875, human_only.ABC-20=done). Values are typed by key: numbers, true/false, null,
 and JSON for lists and objects; strings stay strings (a sha is never read as a number).
 --add creates a ticket entry that does not exist yet (and appends it to "order").
+launch prints the ticket-workflow.js args as JSON: base is the full commit id of HEAD in run.worktree, the
+ticket's effort and flags, run.pause and run.claim.label as simLabel. It records base, status=running and
+resume in state.json and clears the previous launch's run_id unless --dry-run (record the new one with set). --resume stored passes the ticket's recorded resume. With a resume,
+HEAD must still be the ticket's recorded base (the workflow checks the same).
 The state file defaults to state.json next to this script's folder (RUN/bin/state.py -> RUN/state.json).
 Exit codes: 0 ok, 1 unknown ticket or key, 2 usage or bad value.
 """
@@ -18,6 +23,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import subprocess
 import sys
 import tempfile
 
@@ -27,6 +34,8 @@ TICKET_KEYS = {
     "ui": ("bool", None),
     "copyCheck": ("bool", None),
     "fullSnapshots": ("bool", None),
+    "maxRounds": ("int", None),
+    "reviewEffort": ("enum", ["medium", "high"]),
     "status": ("enum", ["pending", "running", "blocked", "needs-user", "failed", "committed", "skipped"]),
     "base": ("str", None),
     "sha": ("str", None),
@@ -42,6 +51,13 @@ RUN_KEYS = {
     "spec": ("str", None),
     "branch": ("str", None),
     "target": ("str", None),
+    "worktree": ("str", None),
+    "pause": ("enum", ["ask", "never"]),
+    "claim": ("json", (dict,)),
+    "claim.label": ("str", None),
+    "claim.model": ("str", None),
+    "claim.os": ("str", None),
+    "claim.services": ("str", None),
     "udid": ("str", None),
     "baseline": ("json", (dict,)),
     "baseline.tests": ("int", None),
@@ -137,6 +153,78 @@ def target(data: dict, name: str, add: bool):
     return tickets[name], TICKET_KEYS
 
 
+FULL_SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+
+
+def git_commit(worktree: str, rev: str) -> str:
+    """The full commit id of rev in worktree; never a short or padded one."""
+    result = subprocess.run(["git", "-C", worktree, "rev-parse", "--verify", "--quiet", rev + "^{commit}"],
+                            capture_output=True, text=True)
+    sha = result.stdout.strip()
+    if result.returncode or not FULL_SHA.match(sha):
+        die(1, f"cannot resolve {rev} to a commit in {worktree}")
+    return sha
+
+
+def launch(data: dict, path: str, name: str, rest: list) -> int:
+    dry = "--dry-run" in rest
+    rest = [a for a in rest if a != "--dry-run"]
+    resume = None
+    if rest[:1] == ["--resume"] and len(rest) == 2:
+        raw = rest[1]
+        if raw == "stored":
+            resume = (data.get("tickets", {}).get(name) or {}).get("resume")
+        else:
+            try:
+                resume = json.loads(raw)
+            except ValueError:
+                die(2, f"--resume is not JSON: {raw!r}")
+        if resume is not None and not (isinstance(resume, dict) and isinstance(resume.get("stage"), str)):
+            die(2, "--resume must be the object a launch returned, with a stage")
+    elif rest:
+        die(2, "usage: launch <ticket> [--resume '<json>' | --resume stored] [--dry-run]")
+    ticket, _ = target(data, name, False)
+    if ticket.get("status") == "committed":
+        die(1, f"{name} is already committed ({ticket.get('sha', 'no sha')})")
+    worktree = data.get("worktree")
+    if not worktree:
+        die(1, "run.worktree is not set; state.py set run worktree=<absolute worktree path>")
+    if not ticket.get("effort"):
+        die(1, f"{name} has no effort; state.py set {name} effort=medium|high")
+    head = git_commit(worktree, "HEAD")
+    if resume is not None and ticket.get("base"):
+        recorded = git_commit(worktree, ticket["base"])
+        if recorded != head:
+            die(1, f"HEAD {head} is not {name}'s base {recorded}: a resumed ticket continues on its own base; "
+                   "find out what moved HEAD first")
+    claim = data.get("claim") or {}
+    args = {
+        "ticket": name,
+        "run": os.path.dirname(os.path.abspath(path)),
+        "worktree": worktree,
+        "base": head,
+        "effort": ticket["effort"],
+        "ui": bool(ticket.get("ui")),
+        "copyCheck": bool(ticket.get("copyCheck")),
+        "fullSnapshots": bool(ticket.get("fullSnapshots")),
+        "pause": data.get("pause") or "ask",
+    }
+    for key in ("maxRounds", "reviewEffort"):
+        if ticket.get(key) is not None:
+            args[key] = ticket[key]
+    if claim.get("label"):
+        args["simLabel"] = claim["label"]
+    args["resume"] = resume
+    if not dry:
+        ticket.update(base=head, status="running", resume=resume)
+        ticket.pop("run_id", None)  # belongs to the previous launch; set the new one once the Workflow starts
+        save(path, data)
+    print(json.dumps(args, indent=2, ensure_ascii=False))
+    print(f"launch: Workflow({{scriptPath: '{args['run']}/bin/ticket-workflow.js', args}})"
+          + (" (dry run: state.json unchanged)" if dry else f"; recorded {name} base and status=running"), file=sys.stderr)
+    return 0
+
+
 def main(argv: list) -> int:
     path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "state.json")
     if len(argv) >= 2 and argv[0] == "--state":
@@ -178,6 +266,8 @@ def main(argv: list) -> int:
             here[parts[-1]] = value
         save(path, data)
         return 0
+    if command == "launch" and rest:
+        return launch(data, path, rest[0], rest[1:])
     print(__doc__.strip(), file=sys.stderr)
     return 2
 

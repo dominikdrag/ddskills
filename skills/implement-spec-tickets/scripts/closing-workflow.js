@@ -9,13 +9,17 @@ export const meta = {
 
 // Launched once by the main loop of the implement-spec-tickets skill, after the last ticket is committed and the worktree is clean:
 //   Workflow({ scriptPath: '<RUN>/bin/closing-workflow.js', args })
-// args: run, worktree, target (branch the run merges into), tip (HEAD sha the checks must cover), model (default 'opus'),
-//       sweep (true when the run changed screens; default false)
+// args: run, worktree, target (branch the run merges into), tip (full HEAD commit id the checks must cover),
+//       model (default 'opus'), sweep (true when the run changed screens; default false),
+//       simLabel (the run's simulator claim label: stages re-claim by label with RUN/bin/sim_claim.sh)
 // Writes RUN/closing/{gate,sweep,review}.json. Returns { status: 'ready' | 'failed' | 'mismatch' | 'infra', gate, sweep, review }.
 
 const A = args || {}
 for (const k of ['run', 'worktree', 'target', 'tip']) {
   if (!A[k]) throw new Error(`args.${k} is required`)
+}
+if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(String(A.tip))) {
+  throw new Error(`args.tip must be a full commit id (40 hex characters), got ${JSON.stringify(A.tip)}: use \`git rev-parse HEAD\``)
 }
 const RUN = A.run
 const C = `${A.run}/closing`
@@ -55,7 +59,7 @@ const REPORT = {
 
 const common = (stage, file) => `You run the closing ${stage} of a multi-ticket implementation run inside a Claude Code workflow.
 Read ${RUN}/project.md (commands and rules) and ${RUN}/decisions.md (settled answers) first. Work in ${A.worktree}, whose HEAD must be ${A.tip} with a clean working tree: confirm both with \`git rev-parse HEAD\` and \`git status --porcelain\` when you start and again before you return; if either differs, return status "mismatch" and name it in notes.
-This stage changes no tracked file and writes no git state; the main session owns commits. Long commands run through \`${BIN}/bg.sh ${C}/logs/<name> -- <command>\` and \`${BIN}/wait.sh ${C}/logs/<name>\` (repeat until DONE).
+This stage changes no tracked file and writes no git state; the main session owns commits.${A.simLabel ? ` Before the first simulator command, run \`${BIN}/sim_claim.sh --label ${A.simLabel}\` and use the UDID it prints; never a UDID from project.md or memory.` : ''} Long commands run through \`${BIN}/bg.sh ${C}/logs/<name> -- <command>\` and \`${BIN}/wait.sh ${C}/logs/<name>\` (repeat until DONE).
 Write your result object as JSON to ${file} before you return.`
 
 const gatePrompt = () => `${common('gate', `${C}/gate.json`)}

@@ -12,9 +12,12 @@ directories to search (a workflow run directory or any parent of one).
 Each background job (bg.sh) is assigned to the stage whose agent started it (bg.sh call in the transcript); without
 a transcript, to the agent running at the job's start; otherwise by name prefix (v- verify, rN-/reviewer-rN
 review round N, g- gate, anything else implement), marked as a guess. A full suite is a test run of the AllTests scheme, or of the app scheme without -only-testing; a module's own
-scheme does not count. Snapshot renders are jobs named *snap* with compare, record or test (pid file mtime to exit
-file mtime); scenario sweeps are counted apart. Numbers that cannot be measured are printed
-as "n/a" (and null in JSON), never estimated.
+scheme does not count. Snapshot renders are jobs whose command runs `playbook-snapshots test` (without a known
+command, jobs named *snap* with compare, record or test), timed pid file mtime to exit file mtime; scenario sweeps
+are counted apart, and jobs of no known kind are shown as "other background jobs". Sleep counts the number written
+after `sleep`, except in a for/while/until loop, where it counts the time from the Bash call to its result. Agents
+whose time window lies more than 30 min outside the ticket folder's file activity belong to another run and are
+dropped. Numbers that cannot be measured are printed as "n/a" (and null in JSON), never estimated.
 """
 from __future__ import annotations
 
@@ -35,6 +38,8 @@ IMAGE_EXT = ('.png', '.jpg', '.jpeg', '.gif', '.webp', '.heic', '.tiff', '.bmp')
 SLEEP_RE = re.compile(r'(?<![\w.-])sleep\s+(\d+(?:\.\d+)?)')
 BG_RE = re.compile(r'bg\.sh\s+["\']?(\S+?)["\']?\s+--\s+([^\n;&|]*)')
 LANE_RE = re.compile(r'^Verification lane: (\S+) on (\S+)', re.M)
+LOOP_SLEEP_RE = re.compile(r'\b(?:for|while|until)\b.*?\bdo\b.*?(?<![\w.-])sleep\s', re.S)
+RUN_SLACK_S = 30 * 60
 
 
 def ts(s):
@@ -87,6 +92,8 @@ def read_agent(path):
     bash = images = 0
     sleep_s = 0.0
     waits = 0
+    looped = {}  # tool_use id -> (call time, written sleep seconds) for Bash calls with sleep in a loop
+    looped_done = 0
     launches = []  # (timestamp, log dir, log name, command)
     with open(path) as fh:
         for line in fh:
@@ -99,6 +106,17 @@ def read_agent(path):
                 t = ts(t)
                 first = t if first is None else min(first, t)
                 last = t if last is None else max(last, t)
+            if d.get('type') == 'user':
+                content = (d.get('message') or {}).get('content')
+                for b in content if isinstance(content, list) else []:
+                    if isinstance(b, dict) and b.get('type') == 'tool_result' and b.get('tool_use_id') in looped:
+                        t0, written = looped.pop(b['tool_use_id'])
+                        if isinstance(t, float) and t0 is not None:
+                            sleep_s += max(t - t0, 0.0)
+                            looped_done += 1
+                        else:
+                            looped[b['tool_use_id']] = (t0, written)
+                continue
             if d.get('type') != 'assistant':
                 continue
             m = d.get('message') or {}
@@ -115,7 +133,11 @@ def read_agent(path):
                 if b.get('name') == 'Bash':
                     bash += 1
                     cmd = inp.get('command', '')
-                    sleep_s += sum(float(x) for x in SLEEP_RE.findall(cmd))
+                    written = sum(float(x) for x in SLEEP_RE.findall(cmd))
+                    if written and LOOP_SLEEP_RE.search(cmd) and b.get('id'):
+                        looped[b['id']] = (t if isinstance(t, float) else None, written)
+                    else:
+                        sleep_s += written
                     waits += cmd.count('wait.sh')
                     for mm in BG_RE.finditer(cmd):
                         prefix = mm.group(1)
@@ -125,6 +147,7 @@ def read_agent(path):
                                          os.path.basename(prefix), mm.group(2)))
                 elif b.get('name') == 'Read' and str(inp.get('file_path', '')).lower().endswith(IMAGE_EXT):
                     images += 1
+    sleep_s += sum(w for _, w in looped.values())  # loop without a result: fall back to the written number
     return {
         'start': first, 'end': last, 'wall_s': (last - first) if first and last else None,
         'bash_calls': bash, 'image_reads': images, 'assistant_turns': len(msgs),
@@ -132,7 +155,8 @@ def read_agent(path):
         'cache_read_tokens': sum(u['cache_read_input_tokens'] for u in msgs.values()),
         'cache_creation_tokens': sum(u['cache_creation_input_tokens'] for u in msgs.values()),
         'input_tokens': sum(u['input_tokens'] for u in msgs.values()),
-        'sleep_s': sleep_s, 'wait_polls': waits, 'launches': launches,
+        'sleep_s': sleep_s, 'looped_sleep_calls': looped_done + len(looped), 'wait_polls': waits,
+        'launches': launches,
     }
 
 
@@ -195,10 +219,16 @@ def classify(job):
     n = job['name'].lower()
     cmd = (job['command'] or '').lower()
     lane = job['lane']
-    snap = 'snap' in n or 'snapshot' in cmd or 'playbook-snapshots' in cmd
-    if snap and 'build' not in n and any(k in n for k in ('compare', 'record', 'test')):
+    if job['command'] is not None:
+        if re.search(r'playbook-snapshots\s+test\b', cmd):
+            return 'snapshot-render'
+        if re.search(r'playbook-snapshots\s+build\b', cmd):
+            return 'build'
+        if re.search(r'playbook-snapshots\s+sweep\b', cmd):
+            return 'snapshot-sweep'
+    elif 'snap' in n and 'build' not in n and any(k in n for k in ('compare', 'record', 'test')):
         return 'snapshot-render'
-    if 'sweep' in n or 'playbook-snapshots sweep' in cmd:
+    if job['command'] is None and 'sweep' in n:
         return 'snapshot-sweep'
     if 'build' in n or (lane and lane[1].startswith('generic/')) or ('verify build' in cmd):
         return 'build'
@@ -235,14 +265,22 @@ def measure(run, ticket, state, extra_dirs):
     tstate = (state.get('tickets') or {}).get(ticket) or {}
     run_ids = [tstate['run_id']] if tstate.get('run_id') else []
     agents_found = find_agents(ticket, run_ids, extra_dirs)
-    agents = []
+    jobs, files = scan_jobs(tdir) if os.path.isdir(tdir) else ([], [])
+    # the ticket folder's own file activity bounds this run; agents far outside it belong to another run
+    folder_times = [x for j in jobs for x in (j['start'], j['end']) if x] + [x for f in files for x in f[2:4]]
+    folder_times += [os.path.getmtime(f) for f in [os.path.join(tdir, n) for n in JSON_STAGE]
+                     + glob.glob(os.path.join(tdir, 'rounds', 'r*.json')) if os.path.exists(f)]
+    agents, other_run = [], []
     for path, (stage, rid) in agents_found.items():
         a = read_agent(path)
         a.update(stage=stage, run_id=rid, path=path)
+        if folder_times and a['start'] and a['end'] and (a['end'] < min(folder_times) - RUN_SLACK_S
+                                                          or a['start'] > max(folder_times) + RUN_SLACK_S):
+            other_run.append(f"{stage} ({rid})")
+            continue
         agents.append(a)
     agents.sort(key=lambda a: a['start'] or 0)
 
-    jobs, files = scan_jobs(tdir) if os.path.isdir(tdir) else ([], [])
     # attribute jobs: transcript bg.sh launch, then agent time window, then name prefix
     for j in jobs:
         best = None
@@ -301,6 +339,7 @@ def measure(run, ticket, state, extra_dirs):
         sweeps = [j for j in sj if j['kind'] == 'snapshot-sweep']
         builds = [j for j in sj if j['kind'] == 'build']
         tests = [j for j in sj if j['kind'] == 'test']
+        others = [j for j in sj if j['kind'] == 'other']
         full = [j for j in tests if j['full_suite'] is True]
         unknown_full = [j for j in tests if j['full_suite'] is None]
 
@@ -320,18 +359,24 @@ def measure(run, ticket, state, extra_dirs):
             'snapshot_renders_open': len([j for j in snaps if j['duration_s'] is None]),
             'snapshot_sweeps': len(sweeps), 'snapshot_sweep_s': dsum(sweeps),
             'builds': len(builds), 'build_s': dsum(builds),
-            'snapshot_builds': len([j for j in builds if 'snap' in j['name']]),
+            'snapshot_builds': len([j for j in builds if 'snap' in j['name']
+                                    or 'playbook-snapshots' in (j['command'] or '')]),
             'tests': len(tests), 'test_s': dsum(tests),
+            'other_jobs': len(others), 'other_s': dsum(others),
             'full_suites': len(full), 'full_suites_unknown': len(unknown_full),
-            'sleep_s': tsum('sleep_s'), 'wait_polls': tsum('wait_polls'), 'bash_calls': tsum('bash_calls'),
+            'sleep_s': tsum('sleep_s'), 'looped_sleep_calls': tsum('looped_sleep_calls'), 'wait_polls': tsum('wait_polls'), 'bash_calls': tsum('bash_calls'),
             'image_reads': tsum('image_reads'), 'assistant_turns': tsum('assistant_turns'),
             'output_tokens': tsum('output_tokens'), 'cache_read_tokens': tsum('cache_read_tokens'),
             'cache_creation_tokens': tsum('cache_creation_tokens'),
             'jobs_attributed_by': dict(sorted({src: len([j for j in sj if j['stage_source'] == src])
                                                for src in {j['stage_source'] for j in sj}}.items())),
         }
-    all_act = [x for v in activity.values() for x in v] + [a[k] for a in agents for k in ('start', 'end') if a[k]]
+    file_act = [x for v in activity.values() for x in v]
+    all_act = file_act + [a[k] for a in agents for k in ('start', 'end') if a[k]]
     caveats = []
+    if other_run:
+        caveats.append(f'{len(other_run)} agent(s) dropped as another run (more than {RUN_SLACK_S // 60} min outside '
+                       'this folder\'s file activity): ' + ', '.join(other_run[:8]) + (' ...' if len(other_run) > 8 else ''))
     if not agents:
         caveats.append('transcript not found: agent columns are n/a and jobs are assigned to stages by name prefix')
     guessed = [j['name'] for j in jobs if j['stage_source'] == 'name guess']
@@ -353,7 +398,8 @@ def measure(run, ticket, state, extra_dirs):
             caveats.append(f'stage {s}: file activity only, no agent transcript')
     return {
         'ticket': ticket, 'status': tstate.get('status'), 'run_id': tstate.get('run_id'),
-        'wall_total_s': (max(all_act) - min(all_act)) if len(all_act) >= 2 else None,
+        'wall_span_s': (max(all_act) - min(all_act)) if len(all_act) >= 2 else None,
+        'wall_files_s': (max(file_act) - min(file_act)) if len(file_act) >= 2 else None,
         'agents': [{k: a[k] for k in a if k != 'launches'} | {'bg_launches': len(a['launches'])} for a in agents],
         'stages': stages,
         'jobs': [{k: j[k] for k in ('dir', 'name', 'stage', 'stage_source', 'kind', 'full_suite', 'start', 'end',
@@ -393,7 +439,8 @@ def total(stages, wall_files=None):
     keys = ['agents', 'wall_transcript_s', 'snapshot_renders', 'snapshot_render_s', 'snapshot_renders_open', 'builds',
             'build_s', 'full_suites', 'full_suites_unknown', 'sleep_s', 'bash_calls', 'image_reads',
             'assistant_turns', 'output_tokens', 'cache_read_tokens', 'tests', 'test_s', 'wait_polls',
-            'cache_creation_tokens', 'snapshot_sweeps', 'snapshot_sweep_s']
+            'cache_creation_tokens', 'snapshot_sweeps', 'snapshot_sweep_s', 'other_jobs', 'other_s',
+            'looped_sleep_calls']
     out = {}
     for k in keys:
         vals = [s.get(k) for s in stages]
@@ -410,7 +457,7 @@ def table(rows):
 
 
 def full_suites_outside_gate(stages):
-    return sum(s['full_suites'] for k, s in stages.items() if not k.startswith('gate'))
+    return sum(s['full_suites'] for k, s in stages.items() if k not in ('gate', 'gate-2'))
 
 
 def main():
@@ -433,7 +480,7 @@ def main():
     summary_rows = []
     for r in results:
         st = r['stages']
-        tot = total(list(st.values()), r['wall_total_s'])
+        tot = total(list(st.values()), r['wall_files_s'])
         r['total'] = tot
         r['full_suites_outside_gate'] = full_suites_outside_gate(st)
         print(f"\n## {r['ticket']} ({r['status'] or 'status n/a'}, run {r['run_id'] or 'n/a'})\n")
@@ -443,19 +490,22 @@ def main():
         print(f"\nFull-suite runs outside the gate: {r['full_suites_outside_gate']}. "
               f"Wait polls: {fmt(tot['wait_polls'])}. Focused test runs: {fmt(tot['tests'])} "
               f"({fmt(tot['test_s'], 'min')} min). Snapshot sweeps (partial, by scenario): "
-              f"{fmt(tot['snapshot_sweeps'])} ({fmt(tot['snapshot_sweep_s'], 'min')} min). Total wall min (files+agents, first to last): "
-              f"{fmt(r['wall_total_s'], 'min')}.")
+              f"{fmt(tot['snapshot_sweeps'])} ({fmt(tot['snapshot_sweep_s'], 'min')} min). Other background jobs: "
+              f"{fmt(tot['other_jobs'])} ({fmt(tot['other_s'], 'min')} min). Sleep calls timed as loops: "
+              f"{fmt(tot['looped_sleep_calls'])}. Total wall min (files+agents, first to last): "
+              f"{fmt(r['wall_span_s'], 'min')}.")
         for c in r['caveats']:
             print(f'- caveat: {c}')
         summary_rows.append(row(r['ticket'], tot))
     if len(results) > 1:
         print('\n## Summary\n')
         grand = total([r['total'] for r in results],
-                      sum(r['wall_total_s'] for r in results if r['wall_total_s']) or None)
+                      sum(r['wall_files_s'] for r in results if r['wall_files_s']) or None)
         summary_rows.append(row('**all**', grand))
         print(table(summary_rows).replace('| stage |', '| ticket |', 1))
         print(f"\nFull-suite runs outside gates: {sum(r['full_suites_outside_gate'] for r in results)}. "
-              "'wall min (files)' for a ticket is first to last activity; agent walls add up per stage.")
+              "'wall min (files)' for a ticket is first to last file activity (agent times left out); agent walls "
+              "add up per stage.")
     print("\nLegend: 'snap renders' = full snapshot compare/record/test jobs (pid to exit); '+N?' = test runs "
           "not classifiable; 'n/a' = not measurable from the available files.")
     if a.json_out:

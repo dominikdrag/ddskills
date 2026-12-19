@@ -38,6 +38,7 @@ const GATE = {
   properties: {
     status: { type: 'string', enum: ['pass', 'fail', 'mismatch'] }, checks: { type: 'array', items: CHECK },
     executed_tests: { type: 'integer' }, baseline_tests: { type: 'integer' }, failures: STRS, notes: STR,
+    removed_tests: { type: 'object', properties: { count: { type: 'integer' }, files: STRS, why: STR }, required: ['count', 'files', 'why'] },
   },
   required: ['status', 'checks', 'executed_tests', 'baseline_tests', 'failures'],
 }
@@ -59,12 +60,12 @@ const REPORT = {
 
 const common = (stage, file) => `You run the closing ${stage} of a multi-ticket implementation run inside a Claude Code workflow.
 Read ${RUN}/project.md (commands and rules) and ${RUN}/decisions.md (settled answers) first. Work in ${A.worktree}, whose HEAD must be ${A.tip} with a clean working tree: confirm both with \`git rev-parse HEAD\` and \`git status --porcelain\` when you start and again before you return; if either differs, return status "mismatch" and name it in notes.
-This stage changes no tracked file and writes no git state; the main session owns commits.${A.simLabel ? ` Before the first simulator command, run \`${BIN}/sim_claim.sh --label ${A.simLabel}\` and use the UDID it prints; never a UDID from project.md or memory.` : ''} Long commands run in the background, each in its own Bash call: start with \`${BIN}/bg.sh ${C}/logs/<name> -- <command>\`, then wait with \`${BIN}/wait.sh ${C}/logs/<name> 540\` in a Bash call with timeout 600000. wait.sh returns within 5 seconds of the job ending, so never put \`sleep\` before it or in the same call as bg.sh, and never loop wait.sh inside one call. On RUNNING, call it again; DIED means read the log and start the job again. Never run a snapshot render while another build, test run or render is running, and run the stop-app step project.md names before each render.
+This stage changes no tracked file and writes no git state; the main session owns commits.${A.simLabel ? ` Before the first simulator command, run \`${BIN}/sim_claim.sh --label ${A.simLabel}\` and use the UDID it prints; never a UDID from project.md or memory.` : ''} Long commands run in the background, each in its own Bash call: start with \`${BIN}/bg.sh ${C}/logs/<name> -- <command>\`, then wait with \`${BIN}/wait.sh ${C}/logs/<name> 540\` in a Bash call with timeout 600000. wait.sh returns within 5 seconds of the job ending, so never put \`sleep\` before it or in the same call as bg.sh, and never loop wait.sh inside one call. On RUNNING, call it again; DIED means read the log and start the job again. Never run a snapshot render while another build, test run or render is running. Right before each render run the stop-app step project.md names, then \`${BIN}/wait_quiet.sh\` once, in a Bash call with timeout 600000; on BUSY render anyway and give the load in notes. When a compare drifts, compare at most once more; when only snapshots project.md lists as known flakes drifted, on screens the run did not change, record the check with exit_code 0 and give the real exit code and the flakes in notes.
 Write your result object as JSON to ${file} before you return.`
 
 const gatePrompt = () => `${common('gate', `${C}/gate.json`)}
 
-Run the full gate project.md configures on the tip: the full test suite, the full snapshot compare and the string-catalog and localization checks when the project has them, format and lint in check-only mode; list each check once, with its final result. Report the baseline executed-test count from ${RUN}/state.json as baseline_tests. Re-run a failing test once on its own to tell a flake from a real failure. Return "pass" only when every check passed with proof and the executed count is at least the baseline.`
+Run the full gate project.md configures on the tip: the full test suite, the full snapshot compare and the string-catalog and localization checks when the project has them, format and lint in check-only mode; list each check once, with its final result. Report baseline.tests from ${RUN}/state.json as baseline_tests. When fewer tests ran, report under removed_tests how many test cases \`git diff <baseline.sha> ${A.tip}\` (baseline.sha from the same file) removes on purpose, their files and why. Re-run a failing test once on its own to tell a flake from a real failure. Return "pass" only when every check passed with proof and the executed count plus the removed tests is at least the baseline.`
 
 const sweepPrompt = () => `${common('screen sweep', `${C}/sweep.json`)}
 
@@ -102,13 +103,14 @@ const [checks, review] = await parallel([
 const gate = checks && checks.gate
 const sweep = checks && checks.sweep
 const infra = !gate || !!gate.infra || !!(sweep && sweep.infra) || !review || !!review.infra
+const removed = gate && gate.removed_tests && (gate.removed_tests.files || []).length ? Math.max(0, gate.removed_tests.count) : 0
 const gateOk = gate && !gate.infra && gate.status === 'pass' && gate.executed_tests > 0 && !(gate.failures || []).length &&
   (gate.checks || []).length > 0 && gate.checks.every((c) => c.exit_code === 0) &&
-  (!gate.baseline_tests || gate.executed_tests >= gate.baseline_tests)
+  (!gate.baseline_tests || gate.executed_tests + removed >= gate.baseline_tests)
 const mismatch = [gate, sweep, review].some((x) => x && x.status === 'mismatch')
 return {
   status: infra ? 'infra' : mismatch ? 'mismatch' : gateOk ? 'ready' : 'failed',
-  gate: gate && { status: gate.status, executed_tests: gate.executed_tests, baseline_tests: gate.baseline_tests, failures: gate.failures, infra: gate.infra },
+  gate: gate && { status: gate.status, executed_tests: gate.executed_tests, baseline_tests: gate.baseline_tests, removed_tests: gate.removed_tests, failures: gate.failures, infra: gate.infra },
   sweep: sweep && { status: sweep.status, montage: sweep.montage, issues: sweep.issues, infra: sweep.infra },
   review: review && { status: review.status, agreed: review.agreed, open: review.open, infra: review.infra },
   files: C,

@@ -70,7 +70,7 @@ while read -r name status base; do
     say "  $name: closing commit $sha is on the branch; recording it as committed"
     do_set "$name" sha="$sha" status=committed resume=null
     tests=$([ -n "$gate" ] && python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("executed_tests") or "")' "$gate" || true)
-    [ -n "$tests" ] && do_set run baseline.tests="$tests"
+    [ -n "$tests" ] && do_set run baseline.tests="$tests" baseline.sha="$sha"
     say "  -> finish $name's tracker update and progress note before the next ticket"
   else
     running+=("$name")

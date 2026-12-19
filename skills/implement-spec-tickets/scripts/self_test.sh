@@ -35,6 +35,11 @@ kill -9 -"$(cat "$work/slow.pid")"; sleep 1
 rc=0; "$here/wait.sh" "$work/slow" 5 >/dev/null || rc=$?; [ $rc -eq 4 ] || fail "wait.sh DIED code ($rc)"
 echo "PASS bg.sh and wait.sh (exit code, live-prefix guard, RUNNING, DIED)"
 
+WAIT_QUIET_LOAD=100000 "$here/wait_quiet.sh" 5 | grep -q '^QUIET .*waited=0s' || fail "wait_quiet.sh on a quiet machine"
+rc=0; out=$(WAIT_QUIET_LOAD=-1 WAIT_QUIET_TICK=1 "$here/wait_quiet.sh" 1) || rc=$?
+[ $rc -eq 3 ] && [ "${out#BUSY}" != "$out" ] || fail "wait_quiet.sh on a busy machine ($rc: $out)"
+echo "PASS wait_quiet.sh (quiet at once, busy gives up)"
+
 repo="$work/repo"; mkdir -p "$repo"; cd "$repo"
 git init -q . && echo a > a.txt && git add a.txt && git -c user.name=t -c user.email=t@example.invalid commit -q --no-verify -m "chore: fixture"
 t1=$("$here/snapshot.sh"); echo b > b.txt; t2=$("$here/snapshot.sh")
@@ -152,7 +157,8 @@ cmp -s "$work/good-msg.txt" "$run/T-1/commit-msg.txt" || fail "the message check
 git config --unset core.hooksPath
 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid \
   "$run/bin/commit_ticket.sh" T-1 commit >/dev/null || fail "commit_ticket.sh commit"
-[ "$("$run/bin/state.py" get T-1 sha)" = "$(git rev-parse HEAD)" ] && [ "$("$run/bin/state.py" get run baseline.tests)" = 9 ] || fail "commit_ticket.sh did not record sha and baseline"
+[ "$("$run/bin/state.py" get T-1 sha)" = "$(git rev-parse HEAD)" ] && [ "$("$run/bin/state.py" get run baseline.tests)" = 9 ] \
+  && [ "$("$run/bin/state.py" get run baseline.sha)" = "$(git rev-parse HEAD)" ] || fail "commit_ticket.sh did not record sha and baseline"
 [ -z "$(git status --porcelain)" ] || fail "commit_ticket.sh left changes behind"
 echo "PASS commit_ticket.sh (moved tree refused, commit-msg checked first, rejected commit unstaged, gated tree committed and recorded)"
 
@@ -174,7 +180,8 @@ echo wip > wip.txt
 grep -q "T-1: closing commit $run_head" "$work/resume-dry.log" || fail "resume.sh missed the closing commit: $(cat "$work/resume-dry.log")"
 [ "$("$run/bin/state.py" get T-1 status)" = running ] && [ "$("$run/bin/state.py" get run worktree 2>/dev/null || echo unset)" = unset ] || fail "resume.sh --dry-run wrote state"
 "$run/bin/resume.sh" "$run" "$repo" > "$work/resume.log" 2>&1 || fail "resume.sh: $(cat "$work/resume.log")"
-[ "$("$run/bin/state.py" get T-1 status)" = committed ] && [ "$("$run/bin/state.py" get T-1 sha)" = "$run_head" ] || fail "resume.sh did not record T-1"
+[ "$("$run/bin/state.py" get T-1 status)" = committed ] && [ "$("$run/bin/state.py" get T-1 sha)" = "$run_head" ] \
+  && [ "$("$run/bin/state.py" get run baseline.sha)" = "$run_head" ] || fail "resume.sh did not record T-1"
 grep -q '"stage": "review"' "$work/resume.log" && grep -q "\"base\": \"$run_head\"" "$work/resume.log" || fail "resume.sh launch args for T-2: $(cat "$work/resume.log")"
 grep -q 'watchdog.sh 25' "$work/resume.log" && grep -q 'keep-awake' "$work/resume.log" || fail "resume.sh reminders"
 grep -q 'uncommitted changes and T-3 has no recorded resume' "$work/resume.log" && grep -q 'wf_results.py wf_dead' "$work/resume.log" \

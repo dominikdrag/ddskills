@@ -40,7 +40,7 @@ RUN/
   "pause": "ask | never",
   "claim": { "label": "abc-10-run", "model": "iPhone 17", "os": "27.0", "services": "" },
   "udid": "…",
-  "baseline": { "tests": 1875, "suite_minutes": 14, "snapshots": 388, "compare_minutes": 6 },
+  "baseline": { "tests": 1875, "sha": "<commit>", "suite_minutes": 14, "snapshots": 388, "compare_minutes": 6 },
   "order": ["ABC-11", "ABC-12"],
   "human_only": { "ABC-20": "pending | done (confirmed by the user)" },
   "tickets": {
@@ -60,6 +60,8 @@ Change `state.json` only through `bin/state.py`: it accepts exactly the keys abo
 - `pause`: the run profile. `ask` pauses a ticket for product, design and review questions; `never` has agents decide them and log each
   decision in `decision-log.md`. Push, merge, external writes, changes that lose stored data or change privacy, and paid calls wait for the
   user in both.
+- `baseline.tests` and `baseline.sha`: the last accepted executed-test count and the commit it was measured on. The gate counts tests removed
+  on purpose from that commit, so a revert or merge between two tickets does not fail the next one. Set both together.
 - `claim`: the simulator claim as made at setup (`services` is empty for slim, `stock`, or simslim categories to keep). `sim_claim.sh`
   re-claims from it; `udid` is only the last UDID seen, never something to copy into `project.md` or a script.
 - `maxRounds` and `reviewEffort`: the review depth from the run profile (screen-only tickets 2 and `medium`; data, logic and server
@@ -91,7 +93,7 @@ of implement's last snapshot render; verify skips its own render when the tree i
 ## answers.md and decisions.md
 
 An answer or diagnosis that settles only one ticket's own items goes to `RUN/<ticket>/answers.md`: review answers by item id, a
-failed stage's diagnosis, a change to the ticket's test baseline. Every stage of that ticket reads it, and user-fix applies it. An answer
+failed stage's diagnosis, a settled `low-count` or other change to the test baseline. Every stage of that ticket reads it, and user-fix applies it. An answer
 that also binds other tickets (an accepted risk, "do not change X", a follow-up, a scope or order rule, a setting) goes to `decisions.md`
 as one line that names the ticket and points to its `answers.md`. Every stage of every ticket reads `decisions.md`, so keeping
 one-ticket answers out of it keeps each stage's context small.

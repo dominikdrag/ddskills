@@ -28,12 +28,15 @@ export const meta = {
 //   maxAgents     agent budget for this launch (default 10)
 //   ui            true when the ticket changes screens (montage, device-only list)
 //   copyCheck     true when the ticket adds or changes user-facing text
-//   fullSnapshots true when this ticket's gate runs the full snapshot compare instead of a filtered one
+//   fullSnapshots true when this ticket's gate runs the full snapshot compare even if project.md names a filtered one
+//                 (without it the gate compares in full too, unless project.md names a filter)
 //   resume        null, or the `resume` object a previous launch returned:
 //                 { stage: 'implement'|'verify'|'verify-fix'|'review'|'user-fix'|'gate'|'gate-fix', round, roundsDone }
 //                 roundsDone (review rounds already completed) defaults to maxRounds when resuming past the review
 // Returns a compact object; full results live in RUN/<ticket>/*.json.
-//   status: 'ready' | 'blocked' | 'needs-user' | 'failed' | 'infra' | 'budget'
+//   status: 'ready' | 'blocked' | 'needs-user' | 'low-count' | 'failed' | 'infra' | 'budget'
+//   'low-count': every gate check passed, but fewer tests ran than the baseline less the tests removed on purpose; the
+//   main loop settles it from the result's gate numbers. No fix stage runs: it cannot fix a count.
 //   With pause 'never' it returns 'blocked' only for a hard stop and never 'needs-user'; items the negotiator settled
 //   come back in open_decided, last-round fixes no reviewer saw in unreviewed_fixes. follow_ups lists additions the
 //   scope guard kept out of this ticket; change_maps the change-map files written for related open items.
@@ -159,6 +162,7 @@ const GATE = {
   properties: {
     status: { type: 'string', enum: ['pass', 'fail', 'blocked'] }, checks: arr(CHECK),
     executed_tests: { type: 'integer' }, baseline_tests: { type: 'integer' }, flakes: STRS, failures: STRS,
+    removed_tests: { type: 'object', properties: { count: { type: 'integer' }, files: STRS, why: STR }, required: ['count', 'files', 'why'] },
     fixes: STRS, production_changes: STRS, snapshot_after: STR, questions: arr(QUESTION), notes: STR,
   },
   required: ['status', 'checks', 'executed_tests', 'baseline_tests', 'failures', 'production_changes', 'fixes', 'snapshot_after'],
@@ -186,7 +190,7 @@ Ownership: the main session owns commits, the git index and the issue tracker. T
 
 Long commands (builds, test runs, snapshot runs, reviewer calls) run in the background, each in its own Bash call: start with \`${BIN}/bg.sh ${T}/logs/<name> -- <command> [args]\`, then wait with \`${BIN}/wait.sh ${T}/logs/<name> 540\` in a Bash call with timeout 600000. wait.sh returns within 5 seconds of the job ending, so never put \`sleep\` before it or in the same call as bg.sh, and never loop wait.sh inside one call. On RUNNING, call it again. DIED means the job ended without an exit code: read its log and start it again. If bg.sh says the job is still running, wait on it instead of starting another.
 
-Heavy checks: only the gate and gate-fix stages run the full test suite. Every other stage runs the focused test schemes project.md names for the modules it changed. When it changed a signature that other modules call, it also runs the project's build-only command for the full suite (it compiles every test target without running tests), if project.md names one. Never run a snapshot render while another build, test run or render is running, and run the stop-app step project.md names before each render: renders under load or with the app still running fail with false drift.
+Heavy checks: only the gate and gate-fix stages run the full test suite. Every other stage runs the focused test schemes project.md names for the modules it changed. When it changed a signature that other modules call, it also runs the project's build-only command for the full suite (it compiles every test target without running tests), if project.md names one. Never run a snapshot render while another build, test run or render is running. Right before each render run the stop-app step project.md names, then \`${BIN}/wait_quiet.sh\` once, in a Bash call with timeout 600000: it waits up to 9 minutes while other work keeps the machine busy. On BUSY render anyway and give the load in notes. Renders under load or with the app still running fail with false drift. When a render drifts on screens this ticket does not touch, render at most once more. A snapshot project.md lists as a known flake needs no second render when this ticket does not touch its screen: name it under flakes (or in notes), and when nothing else drifted, record the render as a check named "snapshots, known flakes aside" with exit_code 0, its log, and the command's real exit code in notes.
 
 ${NEVER ? DECIDE : ASK}
 
@@ -199,7 +203,9 @@ Before you return, write your result object as JSON to ${file}.`
 
 const LINT = `Lint compares with the base: run the same lint command on an export of ${A.base} (\`git archive ${A.base} | tar -x -C <empty temporary folder outside the worktree>\`) and fail only on violations that are new or grown in this tree; a violation the base already has is not a failure. Record that comparison as the lint check (exit 0 when nothing is new or grown) with both raw log paths.`
 
-const SNAP = `Snapshots: the snapshot compare runs once per ticket, in the gate. Before the gate, render snapshots only to record: when your change alters what a screen draws, record the affected snapshots once with the project's record command (project.md) and open every changed image against the boards ticket.md names. When your change draws nothing differently, run no render. If project.md names a filtered compare, you may run that instead of these renders.`
+const COUNT = `Test count: report baseline.tests from ${RUN}/state.json as baseline_tests. When fewer tests ran, find the tests removed since the baseline was measured: \`git diff <baseline.sha>\` with baseline.sha from the same file, or ${A.base} when it is missing. That range also covers a revert or a merge that landed between two tickets. Report under removed_tests how many test cases it removes on purpose (a parameterized test counts once per argument), their files, and why (the commit or criterion that removed them); never count tests that still exist but did not run. Do not list a low count under failures and do not return "fail" for it alone: the workflow compares the numbers itself.`
+
+const SNAP = `Snapshots: the snapshot compare runs once per ticket, in the gate. Before the gate, render snapshots only to record, never to compare: when your change alters what a screen draws, first add every snapshot scenario the ticket needs, then record the affected snapshots once with the project's record command (project.md) and open every changed image against the boards ticket.md names. When your change draws nothing differently, run no render.`
 
 const DIFF = `the change since ${A.base}: \`git diff ${A.base}\` plus the untracked files from \`git ls-files --others --exclude-standard\``
 
@@ -210,7 +216,7 @@ Build the ticket end to end at every layer it needs, following project.md's arch
 - Test each new behaviour once, at the seam that observes it.
 - Give every new user-facing string all the languages the project ships, and update the feature document when behaviour changes.
 - Run the focused checks project.md names for what you touched until they pass.
-- ${SNAP} Make your last record or compare the last step that changes files (format and lint first). Right after it, take \`${BIN}/snapshot.sh\` and report its id as snapshot_tree, but only when that render passed with no drift outside the folders you recorded. Leave snapshot_tree out when you ran no render, the render failed, or you edited files after it; verify then renders once.
+- ${SNAP} Make your last record the last step that changes files (format and lint first). Right after it, take \`${BIN}/snapshot.sh\` and report its id as snapshot_tree, but only when that render passed with no drift outside the folders you recorded. Leave snapshot_tree out when you ran no render, the render failed, or you edited files after it; verify then renders once.
 Return "done" with the changed paths, your checks, one acceptance row per criterion in ticket.md (met only with proof) and any questions. Mark a question blocking only when the ticket cannot be finished without its answer.`
 
 const verifyPrompt = () => `${common('verify', `${T}/verify.json`)}
@@ -242,11 +248,11 @@ The review limit was reached and the user has answered. Read the last round in $
 
 const gatePrompt = (name) => `${common(name, `${T}/${name}.json`)}
 
-Take a snapshot with \`${BIN}/snapshot.sh\` first. Run the full gate project.md configures on the current tree: the full test suite, the ${A.fullSnapshots ? 'full' : 'filtered'} snapshot compare and the string-catalog and localization checks when the project has them, format and lint in check-only mode. Re-run a failing test once on its own to tell a flake from a real failure; list each check once, with its final result, and name flakes under flakes. ${LINT} Take a second snapshot at the end and report its id as snapshot_after; if the tree changed, list the changed non-test files under production_changes. Read the baseline executed-test count from ${RUN}/state.json and report it as baseline_tests; an executed count below it counts as a failure unless the diff deliberately removes tests. Return "pass" only when every gate check passed with proof; otherwise "fail" with each failure named.`
+Take a snapshot with \`${BIN}/snapshot.sh\` first. Run the full gate project.md configures on the current tree: the full test suite, the full snapshot compare${A.fullSnapshots ? '' : ' (a filtered one only if project.md names a filter for the gate)'} and the string-catalog and localization checks when the project has them, format and lint in check-only mode. Re-run a failing test once on its own to tell a flake from a real failure; list each check once, with its final result, and name flakes under flakes. ${LINT} ${COUNT} Take a second snapshot at the end and report its id as snapshot_after; if the tree changed, list the changed non-test files under production_changes. Return "pass" only when every gate check passed with proof; otherwise "fail" with each failure named.`
 
 const gateFixPrompt = () => `${common('gate-fix', `${T}/gate-fix.json`)}
 
-Read ${T}/gate.json (and ${T}/gate-fix.json if an earlier attempt left one). Fix the root cause of each real failure (a flake that passed alone is not one) and list each fix under fixes as "G1: <summary> (<paths>)", numbering on from any earlier attempt. When you re-record snapshots, open each changed image against the boards ticket.md names and list each one in notes. Under production_changes, list every non-test source file that differs between the last reviewed tree and a fresh \`${BIN}/snapshot.sh\` taken after your fixes (\`git diff --name-only <reviewed id> <fresh id>\`), which includes changes by earlier gate-fix attempts; an empty list when there are none. The last reviewed tree is the snapshot_after of ${T}/user-fix.json when it exists (the user decided those fixes; never send them back to review), otherwise the snapshot_after of the newest file in ${T}/rounds/. Then run the whole gate again as project.md configures it (check-only format and lint, each check listed once with its final result). ${LINT} Report baseline_tests from ${RUN}/state.json, and report a snapshot taken after the gate as snapshot_after. Return "pass" only when the whole gate passed.`
+Read ${T}/gate.json (and ${T}/gate-fix.json if an earlier attempt left one). Fix the root cause of each real failure (a flake that passed alone is not one) and list each fix under fixes as "G1: <summary> (<paths>)", numbering on from any earlier attempt. When you re-record snapshots, open each changed image against the boards ticket.md names and list each one in notes. Under production_changes, list every non-test source file that differs between the last reviewed tree and a fresh \`${BIN}/snapshot.sh\` taken after your fixes (\`git diff --name-only <reviewed id> <fresh id>\`), which includes changes by earlier gate-fix attempts; an empty list when there are none. The last reviewed tree is the snapshot_after of ${T}/user-fix.json when it exists (the user decided those fixes; never send them back to review), otherwise the snapshot_after of the newest file in ${T}/rounds/. Then run the whole gate again as project.md configures it (check-only format and lint, each check listed once with its final result). ${LINT} ${COUNT} Report a snapshot taken after the gate as snapshot_after. Return "pass" only when the whole gate passed.`
 
 // ---------- stage runner ----------
 let agentsUsed = 0
@@ -310,9 +316,14 @@ const collect = (r) => {
 }
 const verified = (v) => v.status === 'pass' && !(v.failures || []).length && (v.acceptance || []).length > 0 &&
   v.acceptance.every((a) => a.met && String(a.proof || '').trim()) && (v.checks || []).every((c) => c.exit_code === 0)
-const gatePassed = (g) => g.status === 'pass' && g.executed_tests > 0 && !(g.failures || []).length &&
-  (g.checks || []).length > 0 && g.checks.every((c) => c.exit_code === 0) &&
-  (!g.baseline_tests || g.executed_tests >= g.baseline_tests)
+const checksPassed = (g) => g.status === 'pass' && g.executed_tests > 0 && !(g.failures || []).length &&
+  (g.checks || []).length > 0 && g.checks.every((c) => c.exit_code === 0)
+// tests removed on purpose lower the bar, but only when the gate names their files
+const removedTests = (g) => (g.removed_tests && (g.removed_tests.files || []).length ? Math.max(0, g.removed_tests.count) : 0)
+const enoughTests = (g) => !g.baseline_tests || g.executed_tests + removedTests(g) >= g.baseline_tests
+const gatePassed = (g) => checksPassed(g) && enoughTests(g)
+const lowCount = (g) => checksPassed(g) && !enoughTests(g)
+const gateNumbers = (g) => ({ executed_tests: g.executed_tests, baseline_tests: g.baseline_tests, removed_tests: g.removed_tests, flakes: g.flakes || [] })
 
 // review rounds already completed before this launch
 let lastRound = 0
@@ -327,6 +338,12 @@ const resumeAt = (name) => ({ ...stageResume(name), roundsDone: lastRound })
 const stop = (status, stageName, r, reason, extra = {}) => ({
   ...out, status, stage: stageName, reason, questions: [...out.questions, ...((r && r.questions) || [])],
   failures: (r && r.failures) || [], resume: resumeAt(stageName), ...extra,
+})
+// A low count with production changes resumes at gate-fix, which compares with the last reviewed tree, so the review
+// of those changes is not lost; without them nothing is left to run.
+const lowCountAt = (stageName, g) => stop('low-count', stageName, g, 'every check passed, but fewer tests ran than the baseline less the removed ones', {
+  gate: gateNumbers(g), production_changes: g.production_changes || [],
+  ...(stageName !== 'gate-2' && (g.production_changes || []).length ? { resume: resumeAt('gate-fix') } : {}),
 })
 const blockedAt = (stageName, r) => stop('blocked', stageName, r, 'needs a decision')
 
@@ -438,13 +455,15 @@ async function main() {
   if (at('gate')) {
     g = await decidedStage('gate', gatePrompt('gate'), { phase: 'Gate', schema: GATE, effort: 'medium' })
     if (blocking(g)) return blockedAt('gate', g)
+    if (lowCount(g)) return lowCountAt('gate', g)
   }
   let gateStage = 'gate'
   if (!g || !gatePassed(g)) {
     g = await decidedStage('gate-fix', gateFixPrompt(), { phase: 'Gate', schema: GATE, effort: 'high', kind: 'gate' })
     gateStage = 'gate-fix'
     if (blocking(g)) return blockedAt('gate-fix', g)
-    if (!gatePassed(g)) return stop('failed', 'gate-fix', g, 'gate still fails after one fix (or ran fewer tests than the baseline)')
+    if (lowCount(g)) return lowCountAt('gate-fix', g)
+    if (!gatePassed(g)) return stop('failed', 'gate-fix', g, 'gate still fails after one fix')
   }
   {
     const prod = g.production_changes || []
@@ -466,11 +485,12 @@ async function main() {
         phase('Gate')
         g = await decidedStage('gate-2', gatePrompt('gate-2'), { phase: 'Gate', schema: GATE, effort: 'medium', kind: 'gate' })
         if (blocking(g)) return blockedAt('gate-2', g)
+        if (lowCount(g)) return lowCountAt('gate-2', g)
         if (!gatePassed(g)) return stop('failed', 'gate-2', g, 'gate fails after the review of the gate fix')
       }
     }
   }
-  out.gate = { executed_tests: g.executed_tests, baseline_tests: g.baseline_tests, flakes: g.flakes || [] }
+  out.gate = gateNumbers(g)
   out.questions.push(...nonBlocking(g))
   out.agents = agentsUsed
   out.roundsDone = lastRound

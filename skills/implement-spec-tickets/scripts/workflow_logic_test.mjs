@@ -49,6 +49,7 @@ async function run(name, overrides, argOverrides = {}) {
 const fixed = (sev) => ({ ...clean, status: 'fixed', fixes: [{ id: 'F', severity: sev, summary: 's' }] })
 const open = (sev, needsUser = false) => ({ ...clean, status: 'open', open: [{ id: 'O', severity: sev, title: 't', ours: 'a', theirs: 'b', needs_user: needsUser }] })
 const failingGate = { status: 'fail', checks: CHECKS, executed_tests: 10, baseline_tests: 9, failures: ['t'], fixes: [], production_changes: [] }
+const short = { ...gatePass, executed_tests: 5, baseline_tests: 9 }
 const stages = (c) => c.map((x) => x.stage).join(',')
 const Q = { question: 'which layout?', recommendation: 'the list', blocking: true }
 const NEVER = { pause: 'never' }
@@ -79,7 +80,17 @@ const cases = [
   [await run('agent throws outside parallel', { 'review-r1': new Error('budget exhausted') }), (r) => r.status === 'infra' && r.resume.stage === 'review' && /budget/.test(r.error)],
   [await run('gate fails twice', { gate: failingGate, 'gate-fix': failingGate }), (r) => r.status === 'failed' && r.resume.stage === 'gate-fix'],
   [await run('gate pass with zero tests', { gate: { ...gatePass, executed_tests: 0 } }), (r, c) => c.some((x) => x.stage === 'gate-fix')],
-  [await run('gate pass below baseline', { gate: { ...gatePass, executed_tests: 5, baseline_tests: 9 }, 'gate-fix': { ...gatePass, executed_tests: 5, baseline_tests: 9 } }), (r) => r.status === 'failed'],
+  [await run('low count alone skips gate-fix', { gate: short }), (r, c) => r.status === 'low-count' && stages(c).endsWith('review-r1,gate') && r.gate.executed_tests === 5 && r.gate.baseline_tests === 9 && r.resume.stage === 'gate'],
+  [await run('tests removed on purpose lower the bar', { gate: { ...short, removed_tests: { count: 4, files: ['T.swift'], why: 'revert' } } }), (r, c) => r.status === 'ready' && r.gate.removed_tests.count === 4 && !c.some((x) => x.stage === 'gate-fix')],
+  [await run('too few removed tests do not', { gate: { ...short, removed_tests: { count: 3, files: ['T.swift'], why: 'revert' } } }), (r) => r.status === 'low-count'],
+  [await run('removed tests without files do not count', { gate: { ...short, removed_tests: { count: 4, files: [], why: '' } } }), (r) => r.status === 'low-count'],
+  [await run('a failed check with a low count still goes to gate-fix', { gate: { ...failingGate, executed_tests: 5 } }), (r, c) => r.status === 'ready' && c.some((x) => x.stage === 'gate-fix')],
+  [await run('low count after gate-fix keeps its production changes for review', { gate: failingGate, 'gate-fix': { ...short, fixes: ['G1: f'], production_changes: ['Src/A.swift'] } }), (r) => r.status === 'low-count' && r.resume.stage === 'gate-fix' && r.resume.roundsDone === 1 && r.production_changes.length === 1],
+  [await run('low count in a gate that changed code resumes at gate-fix', { gate: { ...short, production_changes: ['Src/A.swift'] } }), (r) => r.status === 'low-count' && r.resume.stage === 'gate-fix'],
+  [await run('low count in gate-2', { gate: { ...gatePass, production_changes: ['Src/A.swift'] }, 'gate-2': short }), (r) => r.status === 'low-count' && r.stage === 'gate-2' && r.resume.stage === 'gate'],
+  [await run('gate compares in full unless project.md names a filter', {}), (r, c) => /full snapshot compare \(a filtered one only if project\.md names a filter/.test(c.find((x) => x.stage === 'gate').prompt) && /git diff <baseline\.sha>/.test(c.find((x) => x.stage === 'gate').prompt)],
+  [await run('fullSnapshots compares in full', {}, { fullSnapshots: true }), (r, c) => !/filtered one/.test(c.find((x) => x.stage === 'gate').prompt)],
+  [await run('earlier stages never compare; renders wait for a quiet machine', {}), (r, c) => c.every((x) => /wait_quiet\.sh/.test(x.prompt)) && ['implement', 'verify'].every((s) => /never to compare/.test(c.find((x) => x.stage === s).prompt))],
   [await run('gate fixed, tests only', { gate: failingGate, 'gate-fix': { ...gatePass, fixes: ['f'] } }), (r, c) => r.status === 'ready' && !c.some((x) => x.stage === 'review-r2')],
   [await run('gate fix changed production code', { gate: failingGate, 'gate-fix': { ...gatePass, fixes: ['f'], production_changes: ['Src/A.swift'] } }), (r, c) => r.status === 'ready' && stages(c).endsWith('gate,gate-fix,review-r2,gate-2')],
   [await run('gate fix after the last round', { 'review-r1': fixed('P2'), 'review-r2': fixed('P2'), 'review-r3': fixed('P3'), gate: failingGate, 'gate-fix': { ...gatePass, fixes: ['f'], production_changes: ['Src/A.swift'] } }), (r) => r.status === 'needs-user' && r.stage === 'gate-fix'],

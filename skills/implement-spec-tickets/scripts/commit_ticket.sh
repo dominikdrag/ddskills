@@ -4,7 +4,8 @@
 #   commit_ticket.sh <ticket> paths    list the ticket's paths since its base; writes RUN/<ticket>/paths.nul. Read the list.
 #   commit_ticket.sh <ticket> commit   stage exactly those paths, check the staged tree against the gated tree,
 #                                      commit with RUN/<ticket>/commit-msg.txt, check HEAD's tree, record sha,
-#                                      status=committed and baseline.tests (the gate's executed count) in state.json.
+#                                      status=committed, baseline.tests (the gate's executed count) and baseline.sha
+#                                      (the commit it was measured on) in state.json.
 # The base comes from state.json; the gated tree is snapshot_after in the newest of gate-2.json, gate-fix.json, gate.json.
 # Before staging, commit runs the repository's commit-msg hook (git hook run, which honours core.hooksPath) on a copy
 # of the message and refuses when it rejects it (a subject over 72 characters, say): fix commit-msg.txt, run again.
@@ -15,7 +16,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 run=$(cd "$here/.." && pwd)
 state="$here/state.py"
-[ $# -eq 2 ] || { sed -n '2,14p' "$0"; exit 2; }
+[ $# -eq 2 ] || { sed -n '2,15p' "$0"; exit 2; }
 ticket=$1; mode=$2; t="$run/$ticket"
 git rev-parse --show-toplevel >/dev/null 2>&1 || { echo "run this from the worktree" >&2; exit 2; }
 cd "$(git rev-parse --show-toplevel)"
@@ -75,8 +76,8 @@ case "$mode" in
     fi
     [ -z "$(git status --porcelain)" ] || { echo "note: the worktree is not clean after the commit (hook rewrites?):" >&2; git status --short >&2; }
     "$state" set "$ticket" sha="$sha" status=committed
-    [ -n "$tests" ] && "$state" set run baseline.tests="$tests"
+    [ -n "$tests" ] && "$state" set run baseline.tests="$tests" baseline.sha="$sha"
     echo "committed $ticket $sha${tests:+ (baseline.tests=$tests)}"
     ;;
-  *) sed -n '2,14p' "$0"; exit 2 ;;
+  *) sed -n '2,15p' "$0"; exit 2 ;;
 esac

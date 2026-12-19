@@ -61,6 +61,7 @@ RUN_KEYS = {
     "udid": ("str", None),
     "baseline": ("json", (dict,)),
     "baseline.tests": ("int", None),
+    "baseline.sha": ("str", None),
     "baseline.suite_minutes": ("num", None),
     "baseline.snapshots": ("int", None),
     "baseline.compare_minutes": ("num", None),

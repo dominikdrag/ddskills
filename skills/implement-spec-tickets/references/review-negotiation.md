@@ -89,10 +89,11 @@ New findings in the reply get your judgement too, without another reply this rou
 - Apply each agreed fix inside the auto-fix scope at its root cause, with a test that fails without it where behaviour changed.
 - Run only the focused checks the fixes affect (`project.md`), never the full suite: the gate runs it. When a fix changes a signature
   other modules call, also run the project's build-only command for the full suite, if `project.md` names one.
-- Snapshots: the snapshot compare runs once per ticket, in the gate. When a fix alters what a screen draws, record the affected snapshots once
+- Snapshots: the snapshot compare runs once per ticket, in the gate. When a fix alters what a screen draws, finish
+  the round's fixes and add every scenario they need first, then record the affected snapshots once
   with the project's record command (`project.md`) and open every changed image against the boards `ticket.md` names. When the fixes draw
-  nothing differently, run no render. A filtered compare, if `project.md` names one, may replace these renders. Before a render, run the
-  stop-app step `project.md` names, and never render while a build, test run or other render is running.
+  nothing differently, run no render. Never compare before the gate. Before a render, run the stop-app step
+  `project.md` names, then `RUN/bin/wait_quiet.sh` once; never render while a build, test run or other render is running.
 - A fix that would change a documented invariant, a stop-and-ask area or a product decision becomes an open `needs_user` item instead.
   With `pause: never`, decide it and log it (below), unless it is a hard stop.
 - Finish with `RUN/bin/snapshot.sh` again: that id is `snapshot_after`.

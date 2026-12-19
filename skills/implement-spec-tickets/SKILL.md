@@ -52,9 +52,13 @@ spec names. Write:
   folder of the design boards, and the montage command (`python3 RUN/bin/montage.py <out.png> <png>…`, unless the project has its own), plus
   the architecture rules agents follow. Write it fresh from the repository's current rules, never copied from an earlier run. When the
   project has them, add a build-only command for the full suite (compiles every test target, runs none), snapshot record and compare
-  (and a filtered compare), the stop-app step to run before any snapshot render, string and localization checks, and the simulator:
+  (and a filter for the gate's compare, only when the full one is too slow), the known flaky snapshots, the stop-app step to run before any
+  snapshot render, string and localization checks, and the simulator:
   "run `RUN/bin/sim_claim.sh` and use the UDID it prints; the last one seen is `RUN/bin/state.py get run udid`". Never write a literal
-  UDID in `project.md` or a run-local script. Agents read this file, not the repository's rule files.
+  UDID in `project.md` or a run-local script. For an app, also write these two rules: every build names the claimed simulator as its
+  destination, so it reuses the tests' build cache; and a script that drives the app reruns only after a code change it is meant to check,
+  runs only the steps added since, and covers each configuration once per code change. Agents read this file, not the repository's rule
+  files.
 - `RUN/decisions.md`: settled answers, the stop-and-ask list (areas where agents return a question instead of choosing), the review settings
   (round limit, auto-fix scope) and any explicit user override of the repository's review budget.
 - `RUN/reviewer.env`: `REVIEW_MODEL`, `REVIEW_EFFORT` and `REVIEW_CWD` (the worktree).
@@ -100,9 +104,9 @@ With `pause: never`, only hard stops (the list above) are asked mid-run; decide 
    OS, keeping any extra services a ticket needs (such as Health). Record the claim with
    `state.py set run claim='{"label":…,"model":…,"os":…,"services":…}' udid=…`. Every workflow stage then re-claims by that label with
    `RUN/bin/sim_claim.sh`, which refreshes the 12-hour expiry, and uses the UDID it prints.
-3. Run a **baseline**: the full suite, plus a snapshot compare when the project has snapshots. Record executed-test counts and durations in
-   `state.json`. If a full snapshot compare takes over ten minutes, set `fullSnapshots` on every few tickets and on the closing run, and
-   gate the rest on a filtered compare.
+3. Run a **baseline**: the full suite, plus a snapshot compare when the project has snapshots. Record executed-test counts, the
+   commit (`baseline.sha`) and durations in `state.json`. The gate compares snapshots in full. Only if that takes over ten minutes, name a
+   filter for the gate in `project.md` and set `fullSnapshots` on every few tickets; the closing run always compares in full.
 4. Keep the computer awake for the run: the host's keep-awake tool, or `caffeinate -i` as a tracked background task.
 5. Start `RUN/bin/watchdog.sh 25 RUN <source folders>` as a tracked background task (a new one stops the earlier one). It exits when
    nothing changed for 25 minutes, but only once the API answers again, and then says how long the network was down; when it fires, find
@@ -136,11 +140,13 @@ human-only blocker, recorded as completed once the user confirms it. Human-only 
 | `ready` | Commit, update the tracker and `state.json`, append the result's non-blocking questions, `open_p3`, `open_decided` and `unreviewed_fixes` (marked unreviewed) to `for-user.md`, file each `follow_ups` entry as its own ticket after this one, send the progress note, continue. Questions marked `undecided` (an agent would not decide): with `pause: never`, decide them yourself, log them, and fix in a follow-up launch if needed. |
 | `blocked` | With `pause: ask`: ask the user now, recommendation first; write the answer as **Answers** below says; relaunch with `resume` set to the returned value. With `pause: never` only a hard stop returns here: ask the user about it the same way. |
 | `needs-user` | Only with `pause: ask`: the review limit was reached. Show every `open` item and every `unreviewed_fixes` entry (review fixes by id; gate fixes as `G1`, `G2` from `gate-fix.json`, with `production_changes`), each with both positions and your recommendation, in plain words. When two or more items touch the same rule, send the change map (`change_maps`) instead of asking item by item. An answer that adds behaviour the acceptance criteria don't ask for (a fix for an older bug included) becomes a follow-up ticket, not part of this one, unless the user says so. Write each answer by id as **Answers** below says. Relaunch with the returned `resume`. |
-| `failed` | Checks still fail after one fix. Diagnose from the logs in `RUN/<ticket>/logs/`. Write the diagnosis as **Answers** below says, then relaunch with the returned `resume`. With `pause: ask`, ask the user when the fix needs a product decision, or after a second `failed` at the same stage. With `pause: never`, decide and log in `decision-log.md` instead: after a second `failed` at the same stage, write a fresh diagnosis and relaunch once more with a narrower fix, or, when that fails too, save its uncommitted work as a patch under `RUN/<ticket>/`, reset the tree to its base, mark it `skipped` and go on with tickets that don't depend on it (none left: hand back); ask only when the fix needs a hard-stop step. When a ticket deliberately removes tests, lower the baseline in `state.json` with a note in `RUN/<ticket>/answers.md`. |
+| `failed` | Checks still fail after one fix. Diagnose from the logs in `RUN/<ticket>/logs/`. Write the diagnosis as **Answers** below says, then relaunch with the returned `resume`. With `pause: ask`, ask the user when the fix needs a product decision, or after a second `failed` at the same stage. With `pause: never`, decide and log in `decision-log.md` instead: after a second `failed` at the same stage, write a fresh diagnosis and relaunch once more with a narrower fix, or, when that fails too, save its uncommitted work as a patch under `RUN/<ticket>/`, reset the tree to its base, mark it `skipped` and go on with tickets that don't depend on it (none left: hand back); ask only when the fix needs a hard-stop step. |
+| `low-count` | Every gate check passed, but fewer tests ran than the baseline less the tests removed on purpose (`gate` has the numbers). Find the missing tests with `git diff <baseline.sha>` and the gate's log, and write what you found in `RUN/<ticket>/answers.md`. Removed on purpose: correct the baseline with `state.py set run baseline.tests=… baseline.sha=…`; then, with `production_changes` empty, go on as for `ready` without a relaunch, otherwise relaunch with the returned `resume` so those changes get their review. Tests that exist but did not run: a real failure; relaunch with `resume` at stage `gate-fix`. |
 | `infra` or `budget` | Relaunch with the returned `resume`. After two `infra` results in a row, find the cause first. |
 
 **Answers**: an answer or diagnosis that settles only this ticket's items goes to `RUN/<ticket>/answers.md`, which every stage of the
-ticket reads. An answer that also binds other tickets (an accepted risk, "do not change X", a follow-up, a scope or order rule, a setting)
+ticket reads. That covers review answers, a failed stage's diagnosis and a changed test baseline: never write those in `decisions.md`.
+An answer that also binds other tickets (an accepted risk, "do not change X", a follow-up, a scope or order rule, a setting)
 goes to `decisions.md` as one line that names the ticket and points to its `answers.md`. Every stage reads `decisions.md`, so one-ticket
 answers stay out of it.
 
@@ -164,7 +170,8 @@ grouping in `decision-log.md`.
 3. `commit_ticket.sh <ticket> commit` checks that the index is empty, runs the repository's commit-msg hook on the message (exit 3 with
    the hook's words when it rejects it: fix the message, run again), stages exactly those paths, refuses (index emptied again) when the
    staged tree is not the gate's `snapshot_after`, commits, compares `HEAD^{tree}` with the staged tree, and records `sha`,
-   `status: committed` and the gate's test count as `baseline.tests`.
+   `status: committed` and the gate's test count as `baseline.tests` with the commit as
+   `baseline.sha`.
 4. Exit 4 means a hook changed the commit: a formatting-only difference is fine (record the ticket with `state.py`); anything else, re-run
    the affected checks first. Exit 5 means `git commit` failed (a hook rejected it) and the script emptied the index again: fix the
    cause and run `commit` again.

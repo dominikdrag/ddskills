@@ -17,8 +17,9 @@ the `workflow-authoring` skill before the first launch. [references/lessons.md](
 ## Run state
 
 `RUN` is a folder that survives reboots, compaction and worktree removal: `~/Dev/Reports/<repo>/<YYYY-MM-DD>-<run-name>/`, never a
-session scratchpad, `/tmp` or a folder inside the worktree. Put bulk output (DerivedData, montages, renders, traces) in
-`~/Dev/tmp/<repo>/<run-name>/`, which expires after 7 days, and cite it from no tracked file. Its layout, `state.json` and `ticket.md` are in
+session scratchpad, `/tmp` or a folder inside the worktree. Keep logs and reviewed montages in `RUN`. Put disposable renders and traces in
+`~/Dev/tmp/<repo>/<run-name>/`; avoid Git fixtures there because they prevent task expiry. Keep build caches in the checkout.
+Never cite disposable output from a tracked file. The run layout, `state.json` and `ticket.md` are in
 [references/run-files.md](references/run-files.md). `state.json` is the **source of truth**:
 
 - Before any status claim, and after any compaction or restart, re-read it with `decisions.md`, `for-user.md` and the tracker's human-only
@@ -42,8 +43,11 @@ session scratchpad, `/tmp` or a folder inside the worktree. Put bulk output (Der
 
 ## 1. Pin the run
 
-Work in a dedicated worktree whose `git status` is clean apart from `RUN`. Every diff, review and commit then holds only ticket work. Files
-the tickets need from elsewhere (uncommitted boards, say) are read by absolute path or committed first with the user's approval.
+Run `git worktree list --porcelain` first. Reuse the clean checkout already dedicated to this branch when available. Create one
+worktree only when isolation requires it. Use this checkout and one checkout-local build cache across tickets, retries and restarts.
+Concurrent runs need separate checkouts and caches. Read outside inputs by absolute path or commit them with the user's approval.
+After a move, verify the run's branch, tip, local changes and cache path before explicitly rebinding with
+`state.py set run worktree=<absolute-path> branch=<branch>`. Update `REVIEW_CWD` and the paths in `project.md` together.
 
 Read the spec and every ticket with its blocker relations, the repository's agent, testing and review-budget rules, and the documents the
 spec names. Write:
@@ -51,18 +55,19 @@ spec names. Write:
 - `RUN/project.md`: the exact commands for generation, focused tests, the full suite, the build-cache path, format and lint, the absolute
   folder of the design boards, and the montage command (`python3 RUN/bin/montage.py <out.png> <png>…`, unless the project has its own), plus
   the architecture rules agents follow. Write it fresh from the repository's current rules, never copied from an earlier run. When the
-  project has them, add a build-only command for the full suite (compiles every test target, runs none), snapshot record and compare
-  (and a filter for the gate's compare, only when the full one is too slow), the known flaky snapshots, the stop-app step to run before any
-  snapshot render, string and localization checks, and the simulator:
+  project has them, add a build-only command for the full suite (compiles every test target, runs none), snapshot record and compare,
+  category/scenario filters for focused iteration, the option to keep generated images for explicit review, the known flaky snapshots,
+  the stop-app step before any render, string and localization checks, and the simulator:
   "run `RUN/bin/sim_claim.sh` and use the UDID it prints; the last one seen is `RUN/bin/state.py get run udid`". Never write a literal
   UDID in `project.md` or a run-local script. For an app, also write these two rules: every build names the claimed simulator as its
   destination, so it reuses the tests' build cache; and a script that drives the app reruns only after a code change it is meant to check,
   runs only the steps added since, and covers each configuration once per code change. Agents read this file, not the repository's rule
-  files.
+  files. Include `tools/dev/lint-compare --base <commit> --evidence <stage-log-folder>` where available. Otherwise identify
+  the minimal source, configuration and baseline files for the comparison. Never unpack the whole checkout to lint a few files.
 - `RUN/decisions.md`: settled answers, the stop-and-ask list (areas where agents return a question instead of choosing), the review settings
   (round limit, auto-fix scope) and any explicit user override of the repository's review budget.
 - `RUN/reviewer.env`: `REVIEW_MODEL`, `REVIEW_EFFORT` and `REVIEW_CWD` (the worktree).
-- `RUN/state.json`: ticket order, human-only tickets, `worktree`, and per ticket:
+- `RUN/state.json`: ticket order, human-only tickets, `worktree`, `branch` (`HEAD` for detached checkouts), and per ticket:
   - effort: `medium` for a clear, contained ticket; `high` for schema, persistence, concurrency, notifications, privacy or cross-module work;
   - the `ui`, `copyCheck` and `fullSnapshots` flags;
   - `maxRounds` and `reviewEffort` once the run profile is chosen (section 2).
@@ -78,7 +83,7 @@ the transcript. The first is ONE question on the **run profile**, with this prof
   first, then maintainability, then performance; when options are close, keep stored data and scheduled behaviour unchanged) and log every
   decision in `RUN/decision-log.md`, which the hand-back shows whole. The alternative is `pause: ask`: such questions pause the ticket.
 - review depth by ticket class: screen-only tickets `maxRounds` 2 at `reviewEffort` medium; data, logic and server tickets 3 at high;
-- stages before the gate run focused tests and render snapshots only to record changed screens; the gate runs the full suite and the
+- stages before the gate run focused tests, filter any needed diagnostic renders and record changed screens once; the gate runs the full suite and the
   snapshot compare once per ticket;
 - closely linked tickets may share one workflow and one commit, logged in `decision-log.md`.
 
@@ -105,15 +110,16 @@ With `pause: never`, only hard stops (the list above) are asked mid-run; decide 
    `state.py set run claim='{"label":…,"model":…,"os":…,"services":…}' udid=…`. Every workflow stage then re-claims by that label with
    `RUN/bin/sim_claim.sh`, which refreshes the 12-hour expiry, and uses the UDID it prints.
 3. Run a **baseline**: the full suite, plus a snapshot compare when the project has snapshots. Record executed-test counts, the
-   commit (`baseline.sha`) and durations in `state.json`. The gate compares snapshots in full. Only if that takes over ten minutes, name a
-   filter for the gate in `project.md` and set `fullSnapshots` on every few tickets; the closing run always compares in full.
+   commit (`baseline.sha`) and durations in `state.json`. Keep full comparisons for all required gates. Only if a full compare takes
+   over ten minutes and the project permits it, name a separate gate filter in `project.md` and set `fullSnapshots` on every few tickets.
+   The closing run always compares in full.
 4. Keep the computer awake for the run: the host's keep-awake tool, or `caffeinate -i` as a tracked background task.
 5. Start `RUN/bin/watchdog.sh 25 RUN <source folders>` as a tracked background task (a new one stops the earlier one). It exits when
    nothing changed for 25 minutes, but only once the API answers again, and then says how long the network was down; when it fires, find
    the stalled stage, then re-arm it. An earlier watchdog that ends with "stopped by SIGTERM" right after a re-arm was replaced: no stall,
    nothing to do.
 6. Smoke tests:
-   - `RUN/bin/reviewer.sh smoke <empty folder outside the worktree>` must print three PASS lines (schema output, thread memory, read-only in
+   - `RUN/bin/reviewer.sh smoke` creates and removes its own repository. It must print three PASS lines (schema output, thread memory, read-only in
      force). Every review depends on them.
    - A one-agent Workflow dry run whose agent reports its model id must show the model you pass.
 7. Comment on the spec issue that the run started, with the branch and base commit.
@@ -217,6 +223,8 @@ positions), plus deviations and questions. Tick the acceptance boxes. Mark the t
 6. Release the run's resources, whether the run finished or stopped paused:
    - release the simulator claim, if any;
    - stop the keep-awake task and the watchdog;
+   - report the checkout, branch, tip and any reason to keep the worktree. Leave retirement of clean, merged, idle worktrees
+     to the existing cleanup rules. Keep paused, active, dirty or unmerged checkouts available. Never force-remove a worktree;
    - comment on the spec issue that the run ended.
 
 Done when every ticket that isn't human-only is committed, or paused with a question the user has seen.

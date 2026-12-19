@@ -23,13 +23,8 @@ bin="$run/bin"; state=(python3 "$bin/state.py" --state "$run/state.json")
 say() { printf '%s\n' "$*"; }
 do_set() { if [ "$dry" = 1 ]; then say "  (dry run) would set: $*"; else "${state[@]}" set "$@"; fi; }
 
+branch=$("${state[@]}" check-worktree "$worktree")
 recorded=$("${state[@]}" get run worktree 2>/dev/null || true)
-if [ -z "$recorded" ]; then
-  do_set run worktree="$worktree"
-elif [ "$(cd "$recorded" 2>/dev/null && pwd || echo "$recorded")" != "$worktree" ]; then
-  echo "run.worktree is $recorded, not $worktree. If the worktree really moved: state.py set run worktree=<new path>, fix REVIEW_CWD in reviewer.env, then run this again." >&2
-  exit 2
-fi
 
 tickets=$("${state[@]}" show | python3 -c '
 import json, sys
@@ -73,9 +68,16 @@ while read -r name status base; do
     [ -n "$tests" ] && do_set run baseline.tests="$tests" baseline.sha="$sha"
     say "  -> finish $name's tracker update and progress note before the next ticket"
   else
+    if [ "$base" != "-" ] && [ "$(git -C "$worktree" rev-parse --verify "$base^{commit}")" != "$(git -C "$worktree" rev-parse HEAD)" ]; then
+      echo "$name: HEAD moved from $base without a closing commit. Check the branch and ticket before resuming." >&2
+      exit 2
+    fi
     running+=("$name")
   fi
 done <<< "$tickets"
+if [ -z "$recorded" ] || ! "${state[@]}" get run branch >/dev/null 2>&1; then
+  do_set run worktree="$worktree" branch="$branch"
+fi
 [ ${#running[@]} -gt 0 ] || say "  no ticket still running"
 
 say "== 2. simulator"

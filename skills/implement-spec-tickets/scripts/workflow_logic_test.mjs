@@ -90,14 +90,25 @@ const cases = [
   [await run('low count in gate-2', { gate: { ...gatePass, production_changes: ['Src/A.swift'] }, 'gate-2': short }), (r) => r.status === 'low-count' && r.stage === 'gate-2' && r.resume.stage === 'gate'],
   [await run('gate compares in full unless project.md names a filter', {}), (r, c) => /full snapshot compare \(a filtered one only if project\.md names a filter/.test(c.find((x) => x.stage === 'gate').prompt) && /git diff <baseline\.sha>/.test(c.find((x) => x.stage === 'gate').prompt)],
   [await run('fullSnapshots compares in full', {}, { fullSnapshots: true }), (r, c) => !/filtered one/.test(c.find((x) => x.stage === 'gate').prompt)],
-  [await run('earlier stages never compare; renders wait for a quiet machine', {}), (r, c) => c.every((x) => /wait_quiet\.sh/.test(x.prompt)) && ['implement', 'verify'].every((s) => /never to compare/.test(c.find((x) => x.stage === s).prompt))],
+  [await run('focused iteration and one build cache; renders wait for a quiet machine', {}), (r, c) =>
+    c.every((x) => /wait_quiet\.sh/.test(x.prompt) && x.prompt.includes('same checkout-local build cache')) &&
+    ['implement', 'verify'].every((s) => {
+      const { prompt } = c.find((x) => x.stage === s)
+      return prompt.includes('category or scenario filter') && prompt.includes('Never repeat the full comparison')
+    })],
   [await run('gate fixed, tests only', { gate: failingGate, 'gate-fix': { ...gatePass, fixes: ['f'] } }), (r, c) => r.status === 'ready' && !c.some((x) => x.stage === 'review-r2')],
   [await run('gate fix changed production code', { gate: failingGate, 'gate-fix': { ...gatePass, fixes: ['f'], production_changes: ['Src/A.swift'] } }), (r, c) => r.status === 'ready' && stages(c).endsWith('gate,gate-fix,review-r2,gate-2')],
   [await run('gate fix after the last round', { 'review-r1': fixed('P2'), 'review-r2': fixed('P2'), 'review-r3': fixed('P3'), gate: failingGate, 'gate-fix': { ...gatePass, fixes: ['f'], production_changes: ['Src/A.swift'] } }), (r) => r.status === 'needs-user' && r.stage === 'gate-fix'],
   [await run('resume user-fix', { 'user-fix': { status: 'done', fixes: [{ summary: 's' }], checks: [] } }, { resume: { stage: 'user-fix' } }), (r, c) => r.status === 'ready' && stages(c) === 'user-fix,gate'],
   [await run('resume user-fix, gate fix changes code', { 'user-fix': { status: 'done', fixes: [], checks: [] }, gate: failingGate, 'gate-fix': { ...gatePass, fixes: ['f'], production_changes: ['x'] } }, { resume: { stage: 'user-fix' } }), (r) => r.status === 'needs-user'],
   [await run('gate-fix after user-fix treats the user-decided tree as reviewed', { 'user-fix': { status: 'done', fixes: [], snapshot_after: 's1', checks: [] }, gate: failingGate }, { resume: { stage: 'user-fix' } }), (r, c) => /snapshot_after of \/run\/T-1\/user-fix\.json/.test(c.find((x) => x.stage === 'gate-fix').prompt) && /snapshot_after/.test(c[0].prompt)],
-  [await run('negative controls stay out of checks; lint compared with the base', { gate: failingGate }), (r, c) => c.every((x) => /negative controls/.test(x.prompt)) && ['gate', 'gate-fix'].every((s) => new RegExp(`git archive ${SHA}`).test(c.find((x) => x.stage === s).prompt))],
+  [await run('lint uses scoped checks in every gate; negative controls stay out of checks',
+    { gate: failingGate, 'gate-fix': { ...gatePass, fixes: ['f'], production_changes: ['Src/A.swift'] } }), (r, c) =>
+    c.every((x) => /negative controls/.test(x.prompt)) && ['gate', 'gate-fix', 'gate-2'].every((stage) => {
+      const { prompt } = c.find((x) => x.stage === stage)
+      return prompt.includes(`tools/dev/lint-compare --base ${SHA} --evidence "/run/T-1/logs/${stage}-lint"`) &&
+        prompt.includes('skip exporting') && prompt.includes('cleanup on exit') && !prompt.includes('git archive')
+    })],
   [await run('resume review round 2', {},{ resume: { stage: 'review', round: 2 } }), (r, c) => c[0].stage === 'review-r2' && r.status === 'ready'],
   [await run('resume gate-fix', {}, { resume: { stage: 'gate-fix' } }), (r, c) => stages(c) === 'gate-fix'],
   [await run('resume verify-fix', {}, { resume: { stage: 'verify-fix' } }), (r, c) => stages(c) === 'verify-fix,review-r1,gate'],

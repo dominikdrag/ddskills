@@ -5,12 +5,14 @@ Usage:
   state.py [--state FILE] show
   state.py [--state FILE] get <ticket|run> [key]
   state.py [--state FILE] set <ticket|run> key=value [key=value ...] [--add]
+  state.py [--state FILE] check-worktree <path>
   state.py [--state FILE] launch <ticket> [--resume '<json>' | --resume stored] [--dry-run]
 
 <ticket> is a ticket id under "tickets"; "run" means the top-level keys. Nested keys use dots
 (baseline.tests=1875, human_only.ABC-20=done). Values are typed by key: numbers, true/false, null,
 and JSON for lists and objects; strings stay strings (a sha is never read as a number).
 --add creates a ticket entry that does not exist yet (and appends it to "order").
+check-worktree validates the run's checkout and prints its branch (HEAD for a detached checkout).
 launch prints the ticket-workflow.js args as JSON: base is the full commit id of HEAD in run.worktree, the
 ticket's effort and flags, run.pause and run.claim.label as simLabel. It records base, status=running and
 resume in state.json and clears the previous launch's run_id unless --dry-run (record the new one with set). --resume stored passes the ticket's recorded resume. With a resume,
@@ -167,6 +169,39 @@ def git_commit(worktree: str, rev: str) -> str:
     return sha
 
 
+def check_worktree(data: dict, worktree: str) -> str:
+    """Verify the checkout before launching agents, reclaiming resources or touching the index."""
+    recorded = data.get("worktree")
+    root = os.path.realpath(worktree)
+    if recorded and root != os.path.realpath(recorded):
+        die(2, f"run.worktree is {recorded}, got {worktree}; check the run before rebinding it")
+    git = ["git", "-C", root]
+    top = subprocess.run(git + ["rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    if top.returncode or os.path.realpath(top.stdout.rstrip("\n")) != root:
+        die(2, f"{worktree} must be the root of a Git checkout")
+    current = subprocess.run(git + ["branch", "--show-current"], capture_output=True, text=True)
+    if current.returncode:
+        die(2, f"cannot read the branch in {worktree}")
+    branch = current.stdout.strip() or "HEAD"
+    expected = data.get("branch")
+    if expected and expected not in (branch, "refs/heads/" + branch):
+        die(2, f"run.branch is {expected}, found {branch} in {worktree}; check the run before rebinding it")
+    git_dir = subprocess.run(git + ["rev-parse", "--absolute-git-dir"], capture_output=True, text=True)
+    if git_dir.returncode:
+        die(2, f"cannot read Git state in {worktree}")
+    for marker in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"):
+        if os.path.exists(os.path.join(git_dir.stdout.strip(), marker)):
+            die(2, f"unfinished Git operation in {worktree} ({marker})")
+    baseline = (data.get("baseline") or {}).get("sha")
+    if baseline:
+        anchor = git_commit(root, baseline)
+        # A named branch may have been rebased. A detached checkout has no branch name to corroborate it.
+        options = ["--is-ancestor"] if branch == "HEAD" else []
+        if subprocess.run(git + ["merge-base", *options, anchor, "HEAD"], stdout=subprocess.DEVNULL).returncode:
+            die(2, f"unexpected history in {worktree} for the run baseline {anchor}")
+    return branch
+
+
 def launch(data: dict, path: str, name: str, rest: list) -> int:
     dry = "--dry-run" in rest
     rest = [a for a in rest if a != "--dry-run"]
@@ -192,8 +227,14 @@ def launch(data: dict, path: str, name: str, rest: list) -> int:
         die(1, "run.worktree is not set; state.py set run worktree=<absolute worktree path>")
     if not ticket.get("effort"):
         die(1, f"{name} has no effort; state.py set {name} effort=medium|high")
+    branch = check_worktree(data, worktree)
+    if ticket.get("status", "pending") == "pending":
+        status = subprocess.run(["git", "--no-optional-locks", "-C", worktree, "status", "--porcelain",
+                                 "--untracked-files=normal", "--ignore-submodules=none"], capture_output=True)
+        if status.returncode or status.stdout:
+            die(2, f"{name}: a new ticket needs a clean worktree; check {worktree} before launching")
     head = git_commit(worktree, "HEAD")
-    if resume is not None and ticket.get("base"):
+    if (rest or ticket.get("status") == "running") and ticket.get("base"):
         recorded = git_commit(worktree, ticket["base"])
         if recorded != head:
             die(1, f"HEAD {head} is not {name}'s base {recorded}: a resumed ticket continues on its own base; "
@@ -217,6 +258,8 @@ def launch(data: dict, path: str, name: str, rest: list) -> int:
         args["simLabel"] = claim["label"]
     args["resume"] = resume
     if not dry:
+        if not data.get("branch"):
+            data["branch"] = branch
         ticket.update(base=head, status="running", resume=resume)
         ticket.pop("run_id", None)  # belongs to the previous launch; set the new one once the Workflow starts
         save(path, data)
@@ -237,6 +280,9 @@ def main(argv: list) -> int:
         return 0 if argv else 2
     command, rest = argv[0], argv[1:]
     data = load(path)
+    if command == "check-worktree" and len(rest) == 1:
+        print(check_worktree(data, rest[0]))
+        return 0
     if command == "show" and not rest:
         print(json.dumps(data, indent=2, ensure_ascii=False))
         return 0

@@ -20,8 +20,10 @@ state="$here/state.py"
 ticket=$1; mode=$2; t="$run/$ticket"
 git rev-parse --show-toplevel >/dev/null 2>&1 || { echo "run this from the worktree" >&2; exit 2; }
 cd "$(git rev-parse --show-toplevel)"
+"$state" check-worktree "$PWD" >/dev/null || exit 3
 base=$("$state" get "$ticket" base) || exit 3
 refuse() { echo "REFUSED: $*" >&2; exit 3; }
+[ "$(git rev-parse HEAD)" = "$(git rev-parse --verify "$base^{commit}")" ] || refuse "HEAD moved since this ticket started"
 # The commit-msg hook on a copy of the message (a hook may rewrite the file it gets).
 msg_check() {
   local copy rc=0 out="" hooks

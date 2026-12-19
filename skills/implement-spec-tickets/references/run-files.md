@@ -57,6 +57,9 @@ RUN/
 Change `state.json` only through `bin/state.py`: it accepts exactly the keys above (top-level keys as `run`, nested ones with dots such as
 `baseline.tests`) and writes atomically. A new key belongs here first, then in `state.py`'s key table; the self-test checks they match.
 
+- `worktree` and `branch` pin the checkout across tickets. `state.py check-worktree <path>` checks the root and branch
+  before launch, recovery, review and commit. Detached checkouts use `HEAD` and must contain `baseline.sha` when set.
+  After verifying a move, rebind both fields together and update `reviewer.env` and `project.md`.
 - `pause`: the run profile. `ask` pauses a ticket for product, design and review questions; `never` has agents decide them and log each
   decision in `decision-log.md`. Push, merge, external writes, changes that lose stored data or change privacy, and paid calls wait for the
   user in both.

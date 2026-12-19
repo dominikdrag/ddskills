@@ -47,6 +47,49 @@ t1=$("$here/snapshot.sh"); echo b > b.txt; t2=$("$here/snapshot.sh")
 [ -z "$(git diff --cached --name-only)" ] || fail "snapshot.sh touched the index"
 echo "PASS snapshot.sh"
 
+# Stand in for Codex. The smoke fixture must disappear even when the first call fails.
+mkdir "$work/fake-bin" "$work/smoke-tmp" "$work/legacy"
+original_head=$(git rev-parse HEAD)
+cat > "$work/fake-bin/codex" <<'SH'
+#!/bin/bash
+set -eu
+repo=$PWD
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -C) repo=$2; shift ;;
+    -o) output=$2; shift ;;
+  esac
+  shift
+done
+test -d "$repo/.git"
+test -f "$repo/a.txt"
+printf '%s\n' "$repo" >> "$SMOKE_PATHS"
+[ "${SMOKE_FAIL:-0}" = 0 ] || exit 7
+printf '{"type":"thread.started","thread_id":"fixture"}\n'
+printf '{"type":"item.completed","item":{"type":"agent_message","text":"read-only"}}\n'
+printf '{"argument":"PELICAN"}\n' > "$output"
+SH
+chmod +x "$work/fake-bin/codex"
+smoke() {
+  PATH="$work/fake-bin:$PATH" REVIEW_MODEL=fixture TMPDIR="$work/smoke-tmp" SMOKE_PATHS="$work/smoke-paths" \
+    "$here/reviewer.sh" smoke "$@"
+}
+smoke > "$work/smoke.log" || fail "reviewer smoke: $(cat "$work/smoke.log")"
+[ "$(grep -c ^PASS "$work/smoke.log")" = 3 ] || fail "smoke missed a reviewer check"
+compgen -G "$work/smoke-tmp/reviewer-smoke.*" >/dev/null && fail "smoke leaked a fixture"
+smoke "$work/legacy" >/dev/null || fail "legacy smoke"
+[ -z "$(ls -A "$work/legacy")" ] || fail "smoke left files in the caller's folder"
+touch "$work/legacy/keep"
+rc=0; smoke "$work/legacy" >/dev/null 2>&1 || rc=$?
+[ $rc -eq 2 ] && [ -f "$work/legacy/keep" ] || fail "smoke accepted a non-empty legacy folder"
+rc=0; SMOKE_FAIL=1 smoke "$work/new" >/dev/null 2>&1 || rc=$?
+[ $rc -eq 1 ] && [ "$(wc -l < "$work/smoke-paths")" -eq 7 ] || fail "smoke missed the failed reviewer"
+while IFS= read -r fixture; do
+  [ ! -e "$fixture" ] || fail "smoke leaked $fixture"
+done < "$work/smoke-paths"
+[ ! -e "$work/new" ] && [ "$(git rev-parse HEAD)" = "$original_head" ] || fail "smoke changed caller"
+echo "PASS reviewer smoke (private Git fixture removed on success and failure, caller folders preserved)"
+
 # state.py: its keys match the run-files.md example; typed values; unknown keys and tickets refused; atomic write
 python3 -I - "$here/state.py" "$here/../references/run-files.md" <<'PY' || fail "state.py keys differ from run-files.md"
 import importlib.util, json, re, sys
@@ -84,9 +127,32 @@ assert a["effort"] == "high" and a["ui"] is True and a["copyCheck"] is False and
 assert a["pause"] == "never" and a["simLabel"] == "run-sim" and a["resume"] is None and os.path.normpath(a["run"]) == os.path.normpath(sys.argv[3]), a
 PY
 [ "$("$here/state.py" --state "$lst" get T-1 status)" = pending ] || fail "state.py launch --dry-run wrote state"
+touch "$lw/unrelated.txt"
+rc=0; "$here/state.py" --state "$lst" launch T-1 >/dev/null 2>&1 || rc=$?
+[ $rc -eq 2 ] || fail "launch accepted unrelated untracked work"
+rm "$lw/unrelated.txt"
+git -C "$lw" rev-parse HEAD > "$lw/.git/MERGE_HEAD"
+rc=0; "$here/state.py" --state "$lst" launch T-1 >/dev/null 2>&1 || rc=$?
+[ $rc -eq 2 ] || fail "launch accepted an unfinished merge"
+rm "$lw/.git/MERGE_HEAD"
 "$here/state.py" --state "$lst" launch T-1 >/dev/null 2>&1 || fail "state.py launch"
 [ "$("$here/state.py" --state "$lst" get T-1 base)" = "$head" ] && [ "$("$here/state.py" --state "$lst" get T-1 status)" = running ] || fail "state.py launch did not record base and status"
+branch=$(git -C "$lw" branch --show-current)
+[ "$("$here/state.py" --state "$lst" get run branch)" = "$branch" ] || fail "launch did not pin the branch"
+git -C "$lw" checkout -qb other-branch
+rc=0; "$here/state.py" --state "$lst" launch T-1 >/dev/null 2>&1 || rc=$?
+[ $rc -eq 2 ] || fail "launch accepted another branch with the same commit"
+git -C "$lw" checkout -q --detach
+rc=0; "$here/state.py" --state "$lst" check-worktree "$lw" >/dev/null 2>&1 || rc=$?
+[ $rc -eq 2 ] || fail "attached worktree silently detached"
+"$here/state.py" --state "$lst" set run branch=HEAD baseline.sha="$head"
+"$here/state.py" --state "$lst" launch T-1 --dry-run >/dev/null 2>&1 || fail "explicit detached run"
+"$here/state.py" --state "$lst" set run branch="$branch"
+git -C "$lw" checkout -q "$branch"
 git -C "$lw" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty --no-verify -m "chore: moved"
+"$here/state.py" --state "$lst" set T-1 run_id=wf_first
+rc=0; "$here/state.py" --state "$lst" launch T-1 --resume stored >/dev/null 2>&1 || rc=$?
+[ $rc -eq 1 ] && [ "$("$here/state.py" --state "$lst" get T-1 run_id)" = wf_first ] || fail "launch lost an interrupted ticket on a changed tip"
 "$here/state.py" --state "$lst" set T-1 resume='{"stage":"gate","roundsDone":2}'
 rc=0; "$here/state.py" --state "$lst" launch T-1 --resume stored >/dev/null 2>&1 || rc=$?; [ $rc -eq 1 ] || fail "state.py launch resumed on a base that is not HEAD ($rc)"
 git -C "$lw" reset -q --hard "$head"
@@ -190,6 +256,24 @@ rm -f wip.txt
 rc=0; "$run/bin/resume.sh" "$run" "$work" >/dev/null 2>&1 || rc=$?; [ $rc -eq 2 ] || fail "resume.sh accepted another worktree ($rc)"
 echo "PASS resume.sh (closing commit recorded, tree mismatch warned, dry run writes nothing, launch args, partial-work warning, reminders, worktree check)"
 
+cp "$run/state.json" "$work/before-mismatch.json"
+original_branch=$(git branch --show-current)
+git checkout -qb wrong-branch
+rc=0; "$run/bin/resume.sh" "$run" "$repo" >/dev/null 2>&1 || rc=$?
+[ $rc -eq 2 ] || fail "resume accepted a changed branch"
+cmp -s "$work/before-mismatch.json" "$run/state.json" || fail "resume changed state on mismatch"
+rc=0; "$run/bin/commit_ticket.sh" T-2 paths >/dev/null 2>&1 || rc=$?
+[ $rc -eq 3 ] && [ ! -e "$run/T-2/paths.nul" ] || fail "commit helper used the wrong checkout"
+git checkout -q "$original_branch"
+git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty --no-verify -m "chore: unrelated commit"
+rc=0; "$run/bin/resume.sh" "$run" "$repo" >/dev/null 2>&1 || rc=$?
+[ $rc -eq 2 ] && cmp -s "$work/before-mismatch.json" "$run/state.json" || fail "resume moved a ticket to an unrelated commit"
+printf '{"tickets":{"T-3":{"status":"running","base":"%s"}}}\n' "$run_head" > "$run/state.json"
+cp "$run/state.json" "$work/unbound.json"
+rc=0; "$run/bin/resume.sh" "$run" "$repo" >/dev/null 2>&1 || rc=$?
+[ $rc -eq 2 ] && cmp -s "$work/unbound.json" "$run/state.json" || fail "resume bound a legacy run to the wrong checkout"
+echo "PASS run branch guard (resume and commit reject a switch)"
+
 # montage.py: no ImageMagick; long side capped at 7800 px
 if command -v sips >/dev/null 2>&1 || python3 -c 'import PIL' 2>/dev/null; then
   python3 -I - "$here" "$work/shots" <<'PY'
@@ -225,4 +309,4 @@ grep -q 'stopped by SIGTERM' "$work/wd1.log" || { kill "$wd2"; fail "watchdog.sh
 [ "$(cat "$work/wdrun/.watchdog.pid")" = "$wd2" ] || { kill "$wd2"; fail "watchdog.sh pid file"; }
 kill "$wd2"; wait "$wd2" 2>/dev/null || true
 echo "PASS watchdog.sh (waits for the API, reports the outage, a newer one replaces it at once)"
-echo "all offline checks passed; run 'reviewer.sh smoke <empty-dir>' to check the reviewer model"
+echo "all offline checks passed; run 'reviewer.sh smoke' to check the reviewer model"

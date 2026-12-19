@@ -24,7 +24,7 @@ Claude Code with the Workflow tool, the Codex CLI signed in for the reviewer mod
 
 ```sh
 scripts/self_test.sh                         # offline: helpers, schemas, workflow syntax and control flow (both pause modes)
-REVIEW_MODEL=<model> scripts/reviewer.sh smoke "$(mktemp -d)"   # live: schema output, thread memory, refused write
+REVIEW_MODEL=<model> scripts/reviewer.sh smoke   # live: temporary checkout, schema output, thread memory, refused write
 ```
 
 ## Install

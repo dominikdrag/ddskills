@@ -10,7 +10,7 @@
 #   reviewer.sh next      <dir> <round>  prompt <dir>/r<round>.prompt.md        -> <dir>/r<round>.json        same thread
 #   reviewer.sh reply     <dir> <round>  prompt <dir>/r<round>-reply.prompt.md  -> <dir>/r<round>-reply.json  same thread
 #   reviewer.sh new-reply <dir> <round>  prompt <dir>/r<round>-reply.prompt.md  -> <dir>/r<round>-reply.json  new thread (fallback)
-#   reviewer.sh smoke     <empty-dir>    proves schema output, thread memory and a refused write
+#   reviewer.sh smoke     [empty-dir]    uses a disposable repo under TMPDIR; legacy path stays untouched
 # Exit codes: 0 ok, 2 usage, 4 no valid JSON, 124 timed out, other: codex's own.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -58,6 +58,9 @@ case "$mode" in
   new|next|reply|new-reply)
     [ $# -eq 3 ] || { sed -n '2,17p' "$0"; exit 2; }
     dir=$(cd "$2" && pwd); n=$3; cwd=${REVIEW_CWD:-$PWD}
+    if [ -f "$here/../state.json" ] && [ "${REVIEW_SMOKE:-0}" != 1 ]; then
+      "$here/state.py" check-worktree "$cwd" >/dev/null
+    fi
     case "$mode" in
       reply|new-reply) stem="r$n-reply"; schema="$schemas/reply.json" ;;
       *) stem="r$n"; schema="$schemas/review.json" ;;
@@ -82,14 +85,36 @@ case "$mode" in
     echo "ok $out thread=$(cat "$dir/thread_id")"
     ;;
   smoke)
-    [ $# -eq 2 ] || { sed -n '2,17p' "$0"; exit 2; }
-    if [ -e "$2" ] && [ -n "$(ls -A "$2" 2>/dev/null)" ]; then echo "smoke needs an empty or new folder: $2 is not empty" >&2; exit 2; fi
-    mkdir -p "$2"; repo=$(cd "$2" && pwd)
-    rv=$(mktemp -d "${TMPDIR:-/tmp}/reviewer-smoke.XXXXXX")     # prompts and outputs live outside the folder the reviewer reads
+    [ $# -le 2 ] || { sed -n '2,17p' "$0"; exit 2; }
+    # Older runs still pass an empty directory in their bulk output. Never put Git state there.
+    if [ $# -eq 2 ] && { [ -e "$2" ] || [ -L "$2" ]; }; then
+      if [ -L "$2" ] || [ ! -d "$2" ] || [ -n "$(ls -A "$2")" ]; then
+        echo "smoke needs an empty or new folder: $2" >&2; exit 2
+      fi
+    fi
+    scratch=$(cd "${TMPDIR:-/tmp}" && mktemp -d "$PWD/reviewer-smoke.XXXXXX")
+    repo="$scratch/repo"
+    rv="$scratch/evidence"
+    # Keep diagnostics on failure, never the temporary checkout.
+    cleanup_smoke() {
+      rm -rf "${scratch:?}/repo"
+      if [ ! -e "$rv" ]; then rmdir "$scratch"; fi
+    }
+    trap cleanup_smoke EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+    mkdir "$repo" "$rv"
     cd "$repo"
-    git init -q . && printf 'first line\n' > a.txt && git add a.txt
-    git -c user.name=smoke -c user.email=smoke@example.invalid commit -q --no-verify -m "chore: smoke fixture"
-    export REVIEW_CWD="$repo"
+    unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+    unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+    git init -q --template= .
+    git config --local core.hooksPath /dev/null
+    printf 'first line\n' > a.txt
+    git add a.txt
+    git -c user.name=smoke -c user.email=smoke@example.invalid -c commit.gpgsign=false \
+      commit -q --no-verify -m "chore: smoke fixture"
+    export REVIEW_CWD="$repo" REVIEW_SMOKE=1
     printf 'Codeword: PELICAN. Remember it for later turns.\nReview this repository (git show HEAD). It is a smoke test: report no findings, empty responses.\n' > "$rv/r1.prompt.md"
     "$self" new "$rv" 1 >/dev/null || { echo "FAIL new review call (see $rv)"; exit 1; }
     echo "PASS new thread $(cat "$rv/thread_id") with schema output"
@@ -120,6 +145,8 @@ PY
     then echo "PASS read-only sandbox in force (write refused or reported read-only)"
     else echo "FAIL inconclusive: no refused write and no read-only report in $rv/r2.events.jsonl"; exit 1
     fi
+    cd "$here"
+    rm -rf "${scratch:?}/evidence"
     ;;
   *) sed -n '2,17p' "$0"; exit 2 ;;
 esac
